@@ -76,16 +76,35 @@ def detect_tech_stack(root_path: Path) -> list:
             stack.append(f"- **{tech}** (`{file_name}` detected)")
     return stack if stack else ["- Standard / Unspecified Stack"]
 
+def generate_mermaid_diagram(root_name: str, top_dirs: list) -> str:
+    """Generates a Mermaid.js architectural topology diagram for the target repository."""
+    if not top_dirs:
+        return "```mermaid\ngraph TD\n    Root[\"" + root_name + "\"]\n```"
+    
+    nodes = []
+    links = []
+    clean_root = root_name.replace("-", "_").replace(".", "_")
+    nodes.append(f'    Root["📦 {root_name} Root"]')
+    
+    for idx, d in enumerate(top_dirs):
+        node_id = f"Domain_{idx}_{d.replace('-', '_').replace('.', '_')}"
+        nodes.append(f'    {node_id}["🛡️ /{d}"]')
+        links.append(f'    Root --> {node_id}')
+        
+    diagram = "```mermaid\ngraph TD\n" + "\n".join(nodes) + "\n\n" + "\n".join(links) + "\n```"
+    return diagram
+
 def generate_context_map(root_path: Path, output_file: Path):
     """Builds the complete markdown context map."""
     topology = scan_directory_topology(root_path)
     tech_stack = detect_tech_stack(root_path)
     
     # Collect top-level directories for bounded contexts
-    top_dirs = [d.name for d in root_path.iterdir() if d.is_dir() and d.name not in DEFAULT_IGNORED_DIRS and not d.name.startswith(".")]
+    top_dirs = sorted([d.name for d in root_path.iterdir() if d.is_dir() and d.name not in DEFAULT_IGNORED_DIRS and not d.name.startswith(".")])
+    mermaid_diagram = generate_mermaid_diagram(root_path.name, top_dirs)
     
     contexts_markdown = []
-    for d_name in sorted(top_dirs):
+    for d_name in top_dirs:
         readme_path = root_path / d_name / "README.md"
         has_readme = " (Includes local README.md)" if readme_path.exists() else ""
         contexts_markdown.append(f"### Domain: `/{d_name}`{has_readme}\n- **Path**: `{d_name}/`\n- **Responsibility**: [Define primary responsibility for {d_name}]\n")
@@ -110,13 +129,19 @@ def generate_context_map(root_path: Path, output_file: Path):
 
 ---
 
-## 3. Bounded Contexts & Domain Boundaries
+## 3. Visual Architectural Diagram (Target Project)
+
+{mermaid_diagram}
+
+---
+
+## 4. Bounded Contexts & Domain Boundaries
 
 {chr(10).join(contexts_markdown) if contexts_markdown else "*No top-level domain subdirectories detected.*"}
 
 ---
 
-## 4. Agent Execution Guidelines
+## 5. Agent Execution Guidelines
 1. **Read Map First**: Identify the directory associated with your task.
 2. **Scan Domain**: Zoom into `<domain>/` and check for local `README.md` or exported types.
 3. **Trace Dependencies**: Trace imports before modifying shared models across domain boundaries.
@@ -124,7 +149,8 @@ def generate_context_map(root_path: Path, output_file: Path):
 """
 
     output_file.write_text(content, encoding="utf-8")
-    print(f"✅ Successfully generated Context Map at: {output_file.resolve()}")
+    print(f"✅ Successfully generated Context Map with Mermaid Diagram at: {output_file.resolve()}")
+
 
 def main():
     target_dir = Path.cwd()

@@ -120,6 +120,7 @@ context-forge-agent-rules/
 | `read_architecture_map` | Reads root `context-map.md` to map high-level topology and boundaries. | **Prohibited** from making code edits based only on high-level reading. |
 | `scan_domain_context` | Focuses agent attention on a single domain subdirectory. | Restricts inspection solely to local READMEs and interfaces. |
 | `trace_dependencies` | Traces cross-domain entity links before editing shared models. | Reads only import/export lines to prevent breaking integrations. |
+| `generate_architecture_diagram` | Generates/updates visual Mermaid.js topology diagrams for target codebases. | Creates clean `graph TD` diagrams inside `context-map.md` for target projects. |
 | `update_context_map` | Keeps `context-map.md` synchronized after structural edits. | Keeps maps under 300 lines of metadata. |
 | `validate_token_budget` | Estimates token costs prior to multi-file reads. | Falls back to line range slices if budget is exceeded. |
 

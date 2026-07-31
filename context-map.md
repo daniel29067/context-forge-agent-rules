@@ -19,6 +19,8 @@ context-forge-agent-rules/
 ├── scripts/
 │   └── generate_context_map.py
 ├── skills/
+│   ├── generate_architecture_diagram/
+│   │   └── SKILL.md
 │   ├── read_architecture_map/
 │   │   └── SKILL.md
 │   ├── scan_domain_context/
@@ -34,12 +36,33 @@ context-forge-agent-rules/
 ├── templates/
 │   ├── context-map-template.md
 │   └── domain-readme-template.md
+├── context-map.md
 └── README.md
 ```
 
 ---
 
-## 3. Bounded Contexts & Domain Boundaries
+## 3. Visual Architectural Diagram (Target Project)
+
+```mermaid
+graph TD
+    Root["📦 context-forge-agent-rules Root"]
+    Domain_0_hooks["🛡️ /hooks"]
+    Domain_1_scripts["🛡️ /scripts"]
+    Domain_2_skills["🛡️ /skills"]
+    Domain_3_subagents["🛡️ /subagents"]
+    Domain_4_templates["🛡️ /templates"]
+
+    Root --> Domain_0_hooks
+    Root --> Domain_1_scripts
+    Root --> Domain_2_skills
+    Root --> Domain_3_subagents
+    Root --> Domain_4_templates
+```
+
+---
+
+## 4. Bounded Contexts & Domain Boundaries
 
 ### Domain: `/hooks`
 - **Path**: `hooks/`
@@ -64,7 +87,7 @@ context-forge-agent-rules/
 
 ---
 
-## 4. Agent Execution Guidelines
+## 5. Agent Execution Guidelines
 1. **Read Map First**: Identify the directory associated with your task.
 2. **Scan Domain**: Zoom into `<domain>/` and check for local `README.md` or exported types.
 3. **Trace Dependencies**: Trace imports before modifying shared models across domain boundaries.
