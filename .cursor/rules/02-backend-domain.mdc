@@ -1,0 +1,16 @@
+---
+description: Domain Isolation Rules for Backend & Data Services (.py, .go, .ts, .rs)
+globs: **/*.py, **/*.go, **/services/**/*.ts, **/*.rs
+alwaysApply: false
+---
+
+# Domain Rule: Backend & Service Isolation
+
+## Scope
+This rule activates when editing backend server handlers, business logic services, ORM models, or database migrations.
+
+## Domain Boundary Protocols
+1. **Backend Isolation**: Do NOT load frontend React components, CSS files, or UI state management hooks into context during backend development.
+2. **Schema & Model Traversal**: Use `trace_dependencies` to inspect database model relationships before adding fields or altering migrations.
+3. **API Contract Verification**: Ensure backend endpoint schema changes are reflected in public DTOs or OpenAPI specs without reading frontend rendering logic.
+4. **Data Isolation**: Never ingest seed data or large database dumps into prompt context. Read model definitions only.

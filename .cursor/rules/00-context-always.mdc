@@ -1,0 +1,25 @@
+---
+description: Global Context-First Protocol - Mandatory Context Map Check
+globs: *
+alwaysApply: true
+---
+
+# Global Rule: Always Consult Context Map First
+
+## Principle
+NEVER read full source files or attempt code modifications without first establishing architectural awareness through the project's Context Map.
+
+## Mandatory Agent Workflow
+1. **Step 1 - Read Architecture Map**:
+   Execute `read_architecture_map` or inspect `context-map.md` in the project root to locate bounded contexts and tech stack definitions.
+2. **Step 2 - Scan Domain Context**:
+   Execute `scan_domain_context` on the target domain directory (e.g., `src/components/` or `services/api/`) to inspect local READMEs and module interfaces.
+3. **Step 3 - Trace Dependencies**:
+   Execute `trace_dependencies` if shared models or entities are being modified to prevent cross-boundary breaking changes.
+4. **Step 4 - Targeted Retrieval**:
+   Read only the specific lines or files identified in steps 1–3.
+
+## Prohibitions
+- NEVER inject whole directories into context.
+- NEVER guess file locations or assume default framework directory layouts.
+- NEVER modify backend code when working on frontend-isolated tasks, and vice versa.

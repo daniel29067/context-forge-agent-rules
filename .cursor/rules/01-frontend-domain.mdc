@@ -1,0 +1,16 @@
+---
+description: Domain Isolation Rules for Frontend UI Code (.tsx, .jsx, .vue, .svelte, .css)
+globs: **/*.tsx, **/*.jsx, **/*.vue, **/*.svelte, **/*.css
+alwaysApply: false
+---
+
+# Domain Rule: Frontend Isolation & Token Diet
+
+## Scope
+This rule activates when interacting with frontend component files, UI hooks, or styling files.
+
+## Domain Boundary Protocols
+1. **Frontend Isolation**: Do NOT request or load backend ORM models, database migration scripts, or raw SQL queries into context when editing UI components.
+2. **API Contracts First**: Consume API client interfaces or TypeScript type definitions (e.g., `@/types/api`) rather than reading backend handler implementations.
+3. **Targeted Reading**: Read only the target component and immediate child components involved in the UI task.
+4. **Style Consistency**: Refer to global design tokens or utility classes documented in the frontend domain README (`src/frontend/README.md`) before introducing custom CSS.
