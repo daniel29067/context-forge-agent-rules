@@ -15,4 +15,5 @@ Use this skill after creating new domain folders, introducing new database model
 ## Internal Rules & Guidelines
 1. **Metadata Only**: Never include source code implementations in `context-map.md`.
 2. **Keep It Lean**: Ensure `context-map.md` remains under 300 lines for maximum token efficiency.
-3. **Automated Refresh Option**: Recommend running `python scripts/generate_context_map.py` when structural refactoring is extensive.
+3. **Automated Refresh Option**: Run `python scripts/generate_context_map.py` or trigger `hooks/pre-commit-context-check.sh` prior to git commits when structural refactoring is extensive.
+

@@ -18,9 +18,10 @@ Use this skill at the beginning of any task to inspect the project's high-level 
 
 ## Standard Execution Workflow
 1. Look for `context-map.md` in the project root directory.
-2. If `context-map.md` is missing, check for `ARCHITECTURE.md` or `docs/context-map.md`.
+2. If `context-map.md` is missing, run `scripts/generate_context_map.py` or execute `delegate_context_audit` to spawn the `context-navigator` subagent.
 3. Extract:
    - Tech Stack & System Architecture.
    - Folder Topology & Bounded Contexts.
    - Global Architectural Constraints & Data Flow.
 4. Determine which specific domain subfolder requires deeper inspection.
+

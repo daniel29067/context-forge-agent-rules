@@ -121,6 +121,7 @@ context-forge-agent-rules/
 | `scan_domain_context` | Focuses agent attention on a single domain subdirectory. | Restricts inspection solely to local READMEs and interfaces. |
 | `trace_dependencies` | Traces cross-domain entity links before editing shared models. | Reads only import/export lines to prevent breaking integrations. |
 | `generate_architecture_diagram` | Generates/updates visual Mermaid.js topology diagrams for target codebases. | Creates clean `graph TD` diagrams inside `context-map.md` for target projects. |
+| `delegate_context_audit` | Offloads deep architecture discovery to the `context-navigator` subagent. | Offloads context retrieval to a subagent and validates via git pre-commit hook. |
 | `update_context_map` | Keeps `context-map.md` synchronized after structural edits. | Keeps maps under 300 lines of metadata. |
 | `validate_token_budget` | Estimates token costs prior to multi-file reads. | Falls back to line range slices if budget is exceeded. |
 
