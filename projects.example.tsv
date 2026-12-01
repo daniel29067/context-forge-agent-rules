@@ -1,0 +1,3 @@
+# nombre<TAB>ruta<TAB>bot_dueño<TAB>notas   (líneas con # = comentario)
+third-lab	~/Desktop/Third/third-lab	bot-lab	monorepo Astro + Supabase
+sapphire-django	~/Desktop/Third/SapphireStudios-Django	bot-sapphire	backend Django
