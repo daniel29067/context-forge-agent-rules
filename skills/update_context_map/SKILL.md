@@ -1,19 +1,28 @@
 ---
 name: update_context_map
-description: Synchronizes and updates context-map.md whenever new modules, domain boundaries, or architectural decisions are added to the repository.
+description: Paso obligatorio al terminar cada job de código - detecta si el mapa de contexto v3 quedó viejo, regenera las secciones auto, actualiza a mano solo lo afectado y copia el mapa al directorio compartido.
 ---
 
 # `update_context_map`
 
-## Overview
-Use this skill after creating new domain folders, introducing new database models, changing key tech stacks, or altering data flows to ensure `context-map.md` remains accurate.
+## Cuándo
+**Al terminar cada job de código** (antes de escribir el reporte final). Soporta mapas dentro del repo (`context-map.md`) o fuera (`$CONTEXT_MAPS_DIR/<proyecto>.md`, con `<proyecto>.anexo.md` al lado).
 
-## Parameters
-- `changed_domain` (string, optional): Specific domain or directory updated.
-- `summary_of_changes` (string, required): Brief description of structural changes made.
+## Parámetros
+- `summary_of_changes` (requerido): qué cambió estructuralmente.
+- `changed_domain` (opcional): carpeta afectada.
 
-## Internal Rules & Guidelines
-1. **Metadata Only**: Never include source code implementations in `context-map.md`.
-2. **Keep It Lean**: Ensure `context-map.md` remains under 300 lines for maximum token efficiency.
-3. **Automated Refresh Option**: Run `python scripts/generate_context_map.py` or trigger `hooks/pre-commit-context-check.sh` prior to git commits when structural refactoring is extensive.
+## Pasos (al final de cada job)
+1. Ubica el mapa: `$CONTEXT_MAPS_DIR/<proyecto>.md` si existe; si no, `context-map.md` del repo.
+2. `python3 $CONTEXT_FORGE_HOME/scripts/generate_context_map.py --check-stale <MAPA>` (0 = al día, 1 = viejo, 2 = error). Lee qué carpetas/configs/rutas/modelos cambiaron.
+3. Regenera lo auto (conserva lo rellenado; migra mapas v2 añadiendo las secciones v3 con `TODO(agent)`):
+   - mapa externo: `generate_context_map.py <repo> --output $CONTEXT_MAPS_DIR/<proyecto>.md --name <proyecto> --owner <bot>`
+   - mapa en repo: `generate_context_map.py <repo>`
+4. Actualiza **a mano solo lo afectado**, fuera de los bloques `auto:`: Propósito, Flujo de datos, Responsabilidad de dominios, Glosario, "Dónde cambiar X", Despliegue, Convenciones, Trampas, Riesgos, Mapas relacionados, Bot dueño. Si quedan `TODO(agent)` (`--list-todo <MAPA>`) y sabes la respuesta, rellénalos (ver `fill_context_map`).
+5. Verifica `wc -l` principal <= 300 y anexo <= 500, sin código fuente ni valores de variables de entorno.
+6. Si trabajaste en una copia del mapa, **cópialo al directorio compartido** (`$CONTEXT_MAPS_DIR`, mapa + anexo).
+7. Anota **"mapa actualizado"** (ruta del mapa + commit) en el reporte `.md` del job.
 
+## Reglas
+- Solo metadatos; nunca código fuente ni secretos.
+- Si el mapa es externo, no escribas nada en el repo por este paso.

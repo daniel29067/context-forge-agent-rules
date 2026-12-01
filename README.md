@@ -95,6 +95,8 @@ context-forge-agent-rules/
 │   │   └── SKILL.md                   # Skill to explore local domain subdirectories
 │   ├── trace_dependencies/
 │   │   └── SKILL.md                   # Skill to trace cross-boundary import linkages
+│   ├── fill_context_map/
+│   │   └── SKILL.md                   # Skill to fill TODO(agent) sections of a map
 │   ├── update_context_map/
 │   │   └── SKILL.md                   # Skill to update context maps when code changes
 │   └── validate_token_budget/
@@ -103,7 +105,11 @@ context-forge-agent-rules/
 │   ├── context-map-template.md        # Root context map template for developers
 │   └── domain-readme-template.md      # Local domain README template
 ├── scripts/
-│   └── generate_context_map.py        # Python script to auto-generate context-map.md
+│   ├── generate_context_map.py        # Map generator v3 (--output, --check-stale, --list-todo, --batch)
+│   ├── context_sections.py            # Auto sections (routes, DB, services, files, deploy, git, stats)
+│   └── install_skills.sh              # Symlink skills into CLIs (--dry-run)
+├── tests/                             # unittest suite for the generator
+├── projects.example.tsv               # Example list for --batch
 ├── subagents/
 │   └── context-navigator.json         # Subagent specification for deep context mapping
 ├── hooks/
@@ -122,7 +128,8 @@ context-forge-agent-rules/
 | `trace_dependencies` | Traces cross-domain entity links before editing shared models. | Reads only import/export lines to prevent breaking integrations. |
 | `generate_architecture_diagram` | Generates/updates visual Mermaid.js topology diagrams for target codebases. | Creates clean `graph TD` diagrams inside `context-map.md` for target projects. |
 | `delegate_context_audit` | Offloads deep architecture discovery to the `context-navigator` subagent. | Offloads context retrieval to a subagent and validates via git pre-commit hook. |
-| `update_context_map` | Keeps `context-map.md` synchronized after structural edits. | Keeps maps under 300 lines of metadata. |
+| `update_context_map` | Mandatory end-of-job step: check stale, regenerate auto sections, edit affected ones. | Keeps maps under 300 lines of metadata. |
+| `fill_context_map` | Fills `TODO(agent)` sections reading only README/configs/entrypoints. | Read-only on the repo; writes to `--output`. |
 | `validate_token_budget` | Estimates token costs prior to multi-file reads. | Falls back to line range slices if budget is exceeded. |
 
 ---
@@ -151,7 +158,7 @@ Run the python generator script in any target project root:
 ```bash
 python3 /path/to/context-forge-agent-rules/scripts/generate_context_map.py
 ```
-This automatically scans your directory tree (ignoring `node_modules`, `.venv`, `.git`, `.next`, etc.) and outputs a structured `context-map.md`.
+This automatically scans your directory tree (ignoring `node_modules`, `.venv`, `.git`, `.next`, etc.) and outputs a structured `context-map.md` (see Section 7 for shared maps and all flags).
 
 ---
 
@@ -183,16 +190,78 @@ Incorporate the **System Prompt Maestro** (Section 5) into your environment syst
 
 ---
 
-## 7. Git Pre-Commit Hook Setup 🔗
+## 7. Shared Context Maps (mapas compartidos) 🗺️
 
-To ensure your `context-map.md` is always up to date prior to commits:
+Maps live **outside** the repos in a shared folder (`CONTEXT_MAPS_DIR`), one file per project: `$CONTEXT_MAPS_DIR/<project>.md`. Bots **read the map first**, then send work to a code CLI; after each job they refresh it.
+
 ```bash
-cp hooks/pre-commit-context-check.sh .git/hooks/pre-commit
-chmod +x .git/hooks/pre-commit
+export CONTEXT_FORGE_HOME=/path/to/context-forge-agent-rules
+export CONTEXT_MAPS_DIR=~/shared/context-maps
+```
+
+### Generator flags
+| Flag | Effect |
+| :--- | :--- |
+| `target` | Repo to map (default: cwd). Read-only. Uses `git ls-files` (respects `.gitignore`), falls back to a directory walk. |
+| `--output PATH` | Write the map there (+ `<stem>.anexo.md` next to it); **nothing is written in the repo**. Existing map: only auto blocks are regenerated, filled sections are kept, missing v3 sections are added with `TODO(agent)`. |
+| `--stdout` | Print the main map (no files written unless `--output`; no annex). |
+| `--name`, `--owner` | Project name and owner bot (front matter). |
+| `--max-lines N` | Main-map budget, default 300 (the annex has its own 500-line cap). The tree lowers depth first; if still over, list sizes shrink. |
+| `--check-stale MAP` | Compare the map's `commit` vs repo HEAD, list changed commits/files/top-level dirs/config+routes+models files. Exit 0 fresh, 1 stale, 2 error. |
+| `--list-todo MAP` | Print the sections still carrying `<!-- TODO(agent) -->`. Exit 1 if any, 0 if none, 2 error. |
+| `--batch LIST.tsv --out-dir DIR` | One map + annex per project + `DIR/README.md` index; also suggests related maps (same remote org / owner bot / parent folder / name prefix). |
+No flags = writes `target/context-map.md` (+ `context-map.anexo.md`) in the repo (backwards compatible).
+
+### Map format v3
+A map is a **main file (<= 300 lines, always read whole)** plus an **optional annex `<project>.anexo.md` (<= 500 lines, opened only when needed)** in the same directory. Everything auto-generated is *metadata only* (names, paths, types): never source code, never secret values (`.env`, `*.pem`, `*.key`, `service-account*`, `.secrets/` are never opened; `.env.example` is read for **names** only). Each auto section is a small, error-tolerant function: if one fails it prints "no detectado" and the rest continues.
+
+| | Before (v2) | Now (v3) |
+| :--- | :--- | :--- |
+| Format | single file, 300 lines | main (<= 300) + annex (<= 500) linked from the main |
+| Front matter | project, path, repo, owner_bot, branch, commit, generated_at, generator_version | + `last_commit_date`, `files_total`, `map_format: 3`, `annex`, `generator_version: 3.0` |
+| Routes | none | `METHOD route -> file` for Next (app/pages/api), Astro, SvelteKit, Nuxt, Django (`urls.py`, 1st-level includes), FastAPI/Flask/Express/Nest, React Router, TanStack Router |
+| Database | migration count, model names | tables with columns, types and `FK->` from SQL migrations, Prisma, Django models, SQLAlchemy |
+| External services | none | table `service -> evidence` from dependencies and env var **names** |
+| Key files | none | entrypoints/configs/biggest modules with a one-line purpose (docstring / first comment / folder README) |
+| Run & test | npm scripts, make targets | + test commands, how to start (dev/docker compose/`dev-env.sh`), ports |
+| Deploy | agent-written only | + auto pipeline: GitHub workflows, `vercel.json` crons, `render.yaml`, Docker, CDK, wrangler, Supabase |
+| Hot spots | none | last commit date, 15 recent commits (no authors), top files/dirs in 90 days, active remote branches |
+| Stats | none | files/lines per language, 10 biggest files ("do not read whole") |
+| Agent sections | Purpose, Responsibilities, Deploy, Conventions, Pitfalls, Owner | + Data flow, Glossary, "Where to change X" recipes, Related maps, Risks / do-not-touch |
+| Regeneration | replaces auto blocks | same, plus section-level merge: v2 maps get the new sections appended with `TODO(agent)`, nothing filled is lost |
+| Checks | `--check-stale` | + `--list-todo` |
+
+Auto blocks are wrapped in `<!-- auto:start X -->` / `<!-- auto:end X -->`; agent sections carry `<!-- TODO(agent) -->` until filled (skill `fill_context_map`). If an auto section overflows its share of the main map it is summarised and the rest goes to the annex.
+
+### Batch
+```bash
+cp projects.example.tsv projects.tsv     # name<TAB>path<TAB>owner_bot<TAB>notes ; '#' = comment
+python3 scripts/generate_context_map.py --batch projects.tsv --out-dir "$CONTEXT_MAPS_DIR"
+```
+
+### Flow
+1. `read_architecture_map`: look in `$CONTEXT_MAPS_DIR/<project>.md`, then repo `context-map.md`; run `--check-stale`; if stale, use it but verify only changed zones.
+2. `fill_context_map`: a CLI fills the `TODO(agent)` sections reading only README, configs and entrypoints.
+3. `update_context_map`: **mandatory at the end of every code job**: `--check-stale`, regenerate auto sections, hand-edit only affected sections, copy to the shared dir, keep main <= 300 lines (annex <= 500), write "mapa actualizado" in the job report.
+
+### Install skills (symlinks)
+```bash
+bash scripts/install_skills.sh --dry-run   # ~/.cursor, ~/.claude, ~/.agents, ~/.gemini/antigravity
+bash scripts/install_skills.sh             # existing real folders are skipped, never overwritten
+```
+Tests: `python3 -m unittest -v`.
+
+---
+
+## 8. Git Pre-Commit Hook Setup 🔗
+
+The hook only **warns** (missing/stale map via `--check-stale`); it never runs `git add` and always exits 0. It finds the generator through `CONTEXT_FORGE_HOME` (or its own real path if symlinked):
+```bash
+ln -s "$CONTEXT_FORGE_HOME/hooks/pre-commit-context-check.sh" .git/hooks/pre-commit
 ```
 
 ---
 
-## 8. License 📄
+## 9. License 📄
 
 MIT License - Open Source for developers and AI Agents worldwide.

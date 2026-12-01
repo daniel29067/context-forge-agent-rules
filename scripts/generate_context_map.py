@@ -1,164 +1,388 @@
 #!/usr/bin/env python3
 """
-generate_context_map.py - Automatic Context Map Generator for AI Agents
+generate_context_map.py - Generador de "mapas de contexto" v3 para agentes (solo stdlib).
 
-Scans a repository tree, ignores dependency/build directories, extracts top-level topology,
-detects key tech stack configurations, and generates a clean context-map.md file.
+Modos:
+  generar (default)      generate_context_map.py [target] [--output P] [--stdout] [--name N] [--owner B]
+  --check-stale MAP      compara el commit del mapa con HEAD (exit 0 al dia, 1 viejo, 2 error)
+  --list-todo MAP        imprime las secciones TODO(agent) pendientes (exit 1 si hay, 0 si no, 2 error)
+  --batch LISTA --out-dir DIR   un mapa (+ anexo) por proyecto + DIR/README.md indice
+
+Salida: mapa principal (<= 300 lineas) + anexo opcional <stem>.anexo.md (<= 500 lineas) en el mismo directorio.
+Solo LEE el repo destino. Solo escribe en --output / --out-dir (o target/context-map.md si no se da nada).
+Nunca incluye codigo fuente ni valores de variables de entorno (jamas abre .env). Secciones en context_sections.py.
 """
 
+import argparse
+import fnmatch
 import os
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
-# Directories to ignore automatically during scan
-DEFAULT_IGNORED_DIRS = {
-    ".git", ".svn", ".hg", "node_modules", ".venv", "venv", "env",
-    ".next", ".nuxt", "__pycache__", ".pytest_cache", ".mypy_cache",
-    "dist", "build", "out", ".target", "target", ".cache", ".idea",
-    ".vscode", ".ds_store", "coverage", ".turbo", ".vercel"
-}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import context_sections as S  # noqa: E402
 
-# Key configuration files to detect tech stack
-CONFIG_MARKERS = {
-    "package.json": "Node.js / JavaScript / TypeScript Project",
-    "tsconfig.json": "TypeScript",
-    "pyproject.toml": "Python (pyproject)",
-    "requirements.txt": "Python (pip)",
-    "Pipfile": "Python (Pipenv)",
-    "go.mod": "Go",
-    "Cargo.toml": "Rust",
-    "pom.xml": "Java (Maven)",
-    "build.gradle": "Java/Kotlin (Gradle)",
-    "Docker-compose.yml": "Docker Compose",
-    "docker-compose.yaml": "Docker Compose",
-    "Dockerfile": "Docker Container",
-    "next.config.js": "Next.js",
-    "next.config.mjs": "Next.js",
-    "vite.config.js": "Vite",
-    "vite.config.ts": "Vite",
-    "tailwind.config.js": "TailwindCSS",
-}
+VERSION, FORMAT = "3.0", 3
+ANNEX_MAX = 500
+TODO = "<!-- TODO(agent) -->"
+CONFIG_GLOBS = S.CONFIG_GLOBS
+run_git, read_text = S.run_git, S.read_text
 
-def scan_directory_topology(root_path: Path, max_depth: int = 3) -> str:
-    """Generates an ASCII tree representing the project topology."""
-    lines = [f"{root_path.name}/"]
-    
-    def _scan(current_dir: Path, prefix: str = "", depth: int = 1):
-        if depth > max_depth:
-            return
-        
+# (encabezado, bloque auto | None, pista TODO | None). Orden canonico del mapa principal.
+SECTIONS = [
+    ("Propósito", None, "1-2 frases: qué hace el proyecto y para quién."),
+    ("Flujo de datos / arquitectura", None, "3-8 líneas (o un mermaid pequeño): de dónde entran los datos, qué los transforma, dónde se guardan y quién los consume."),
+    ("Stack y señales", "stack", None),
+    ("Topología de carpetas", "topology", None),
+    ("Dominios (carpetas de primer nivel)", "domains", None),
+    ("Responsabilidad de cada dominio", None, "Por dominio: responsabilidad, entrypoints, reglas de aislamiento."),
+    ("Glosario de dominio", None, "5-15 entradas `término: significado` con el vocabulario propio del negocio/código."),
+    ("Dónde cambiar X", None, "4-8 recetas concretas: `agregar un endpoint -> archivos a tocar`, `agregar una tabla -> migración + modelo + ...`."),
+    ("Rutas / endpoints / páginas", "routes", None),
+    ("Base de datos", "db", None),
+    ("Servicios externos", "services", None),
+    ("Índice de archivos clave", "files", None),
+    ("Comandos útiles", "commands", None),
+    ("Pruebas y cómo correr en local", "run", None),
+    ("Variables de entorno (solo nombres)", "env", None),
+    ("Pipeline de despliegue", "deploy", None),
+    ("Despliegue", None, "Dónde y cómo se despliega (Vercel, Render, Supabase...), ramas, secretos (solo dónde viven)."),
+    ("Puntos calientes y cambios recientes", "hot", None),
+    ("Estadísticas rápidas", "stats", None),
+    ("Convenciones", None, "Estilo, nombres, estructura de tests, flujo de PR."),
+    ("Trampas conocidas", None, "Cosas que rompen fácil o no son obvias."),
+    ("Riesgos / no tocar", None, "Zonas delicadas (pagos, auth, migraciones, datos reales) y qué NO hacer sin pedido explícito."),
+    ("Mapas relacionados", "related", "Enlaces a otros mapas de `$CONTEXT_MAPS_DIR` por nombre (p. ej. frontend <-> backend) y por qué se relacionan."),
+    ("Bot dueño", None, "Bot responsable y cómo escalar."),
+    ("Diagrama", "diagram", None),
+    ("Guía para agentes", "guide", None),
+]
+# bloque -> (funcion, titulo en el anexo | None)
+AUTO = {
+    "stack": (S.sec_stack, None), "topology": (S.sec_topology, None), "domains": (S.sec_domains, None),
+    "routes": (S.sec_routes, "Rutas completas"), "db": (S.sec_db, "Tablas completas (columnas y relaciones)"),
+    "services": (S.sec_services, "Servicios externos (evidencia)"), "files": (S.sec_files, "Índice de archivos clave (top 40)"),
+    "commands": (S.sec_commands, None), "run": (S.sec_run, None), "env": (S.sec_env, "Variables de entorno (todas, solo nombres)"),
+    "deploy": (S.sec_deploy, "Pipeline de despliegue (detalle)"), "hot": (S.sec_hot, "Puntos calientes (ampliado)"),
+    "stats": (S.sec_stats, "Estadísticas por lenguaje"), "related": (S.sec_related, None), "diagram": (S.sec_diagram, None),
+}
+GUIDE = [
+    "1. Lee este mapa primero; ubica la carpeta de tu tarea. Abre el anexo solo si necesitas rutas/tablas/índice completos.",
+    "2. Abre solo los archivos de ese dominio (README, configs, entrypoints). No leas enteros los archivos listados como más grandes.",
+    "3. Al terminar el job, corre `--check-stale`, regenera lo auto y actualiza a mano solo lo afectado (skill `update_context_map`).",
+]
+
+
+def block(name, body):
+    return f"<!-- auto:start {name} -->\n{body}\n<!-- auto:end {name} -->"
+
+
+# ---------------------------------------------------------------- documento
+def front_matter(ctx, owner, notes, annex_name):
+    root = ctx.root
+    remote = re.sub(r"://[^@/]+@", "://", run_git(root, "remote", "get-url", "origin") or "")  # nunca credenciales
+    fm = {
+        "project": ctx.name, "path": str(root), "repo": remote, "owner_bot": owner or "",
+        "branch": run_git(root, "rev-parse", "--abbrev-ref", "HEAD") or "",
+        "commit": run_git(root, "rev-parse", "--short", "HEAD") or "",
+        "last_commit_date": run_git(root, "log", "-1", "--format=%cs") or "",
+        "files_total": str(len(ctx.files)),
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "generator_version": VERSION, "map_format": str(FORMAT), "annex": annex_name or "none",
+    }
+    if notes:
+        fm["notes"] = notes
+    return "---\n" + "\n".join(f"{k}: {v}" for k, v in fm.items()) + "\n---\n"
+
+
+def assemble(ctx, results, owner, notes):
+    """Mapa principal a partir de los resultados de cada seccion."""
+    out = [front_matter(ctx, owner, notes, ctx.annex), f"# Mapa de contexto: {ctx.name}", "",
+           "> Consulta este mapa ANTES de leer o editar código. Solo metadatos, nunca código fuente. Máximo 300 líneas."]
+    out.append(f"> Detalle largo (índice de archivos, rutas y tablas completas): [{ctx.annex}]({ctx.annex}) — ábrelo solo si hace falta."
+               if ctx.annex else "> (Sin anexo: generado con --stdout.)")
+    out += ["> Bloques `auto:` se regeneran con `scripts/generate_context_map.py`; el resto lo rellena un agente (marcas `TODO(agent)`).", ""]
+    for head, blk, hint in SECTIONS:
+        if blk and blk != "guide" and results.get(blk) is None:
+            continue  # seccion omitida (p. ej. sin git)
+        out.append(f"## {head}")
+        if blk is None or hint:
+            out.append(owner_body(owner) if head == "Bot dueño" and owner else f"{TODO} {hint}")
+        if blk == "guide":
+            out += [block("guide", "\n".join(GUIDE))]
+        elif blk:
+            out.append(block(blk, "\n".join(results[blk][0])))
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def owner_body(owner):
+    return f"**{owner}**"
+
+
+def assemble_annex(ctx, results, main_name):
+    lines = [f"# Anexo del mapa de contexto: {ctx.name}", "",
+             f"> Detalle largo del mapa principal [{main_name}]({main_name}). Solo se abre si hace falta. Máximo {ANNEX_MAX} líneas.", ""]
+    shown = {b: r[1] for b, r in results.items() if r and r[1] and AUTO.get(b, (0, None))[1]}
+    # guardia: el anexo nunca pasa de ANNEX_MAX lineas (recorta el bloque mas largo)
+    while sum(len(v) + 5 for v in shown.values()) + len(lines) > ANNEX_MAX:
+        k = max(shown, key=lambda x: len(shown[x]))
+        shown[k] = shown[k][:max(0, len(shown[k]) - 10)] + ["… (recortado por presupuesto)"]
+    for blk, (_, title) in AUTO.items():
+        if blk in shown:
+            lines += [f"## {title}", block(blk, "\n".join(shown[blk])), ""]
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+# ---------------------------------------------------------------- fusion (regeneracion idempotente)
+AUTO_RE = re.compile(r"<!-- auto:start (\w+) -->.*?<!-- auto:end \1 -->", re.S)
+FM_RE = re.compile(r"\A---\n.*?\n---\n", re.S)
+
+
+def split_doc(text):
+    m = FM_RE.match(text)
+    fm = m.group(0) if m else ""
+    parts = re.split(r"(?m)^(?=## )", text[len(fm):])
+    return fm, parts[0], [(p.split("\n", 1)[0].strip()[3:].strip(), p) for p in parts[1:]]
+
+
+def merge_maps(new, old):
+    """Regenera front matter, preambulo y bloques auto; conserva el contenido existente de cada seccion;
+    anade las secciones/bloques nuevos (p. ej. al migrar v2 -> v3) con su TODO(agent)."""
+    if not AUTO_RE.search(old):
+        return new
+    fm_n, pre_n, sec_n = split_doc(new)
+    fm_o, _, sec_o = split_doc(old)
+    fresh = {m.group(1): m.group(0) for m in AUTO_RE.finditer(new)}
+    owner = re.search(r"^owner_bot: (.+)$", fm_o, re.M)
+    if owner and re.search(r"^owner_bot: *$", fm_n, re.M):
+        fm_n = re.sub(r"^owner_bot: *$", lambda _: f"owner_bot: {owner.group(1)}", fm_n, count=1, flags=re.M)
+    new_blocks = {h: [m.group(1) for m in AUTO_RE.finditer(s)] for h, s in sec_n}
+    out = []
+    for h, s in sec_o:
+        s = AUTO_RE.sub(lambda m: fresh.get(m.group(1), m.group(0)), s)
+        have = {m.group(1) for m in AUTO_RE.finditer(s)}
+        missing = [fresh[b] for b in new_blocks.get(h, []) if b not in have]
+        if missing:
+            s = s.rstrip("\n") + "\n" + "\n".join(missing) + "\n\n"
+        out.append((h, s))
+    have_h, prev = {h for h, _ in out}, None
+    for h, s in sec_n:
+        if h not in have_h:
+            idx = next((i + 1 for i, (hh, _) in enumerate(out) if hh == prev), 0)
+            out.insert(idx, (h, s))
+            have_h.add(h)
+        prev = h
+    return fm_n + pre_n + "".join(s.rstrip("\n") + "\n\n" for _, s in out).rstrip("\n") + "\n"
+
+
+def parse_fm(text):
+    m = FM_RE.match(text)
+    return dict(l.split(": ", 1) for l in m.group(0).splitlines()[1:-1] if ": " in l) if m else {}
+
+
+def related_for(name, repo_root, owner, remote, siblings):
+    """Vecinos sugeridos: mismo namespace del remoto, mismo bot, misma carpeta padre o mismo prefijo de nombre."""
+    ns = lambda r: (re.split(r"[:/]", re.sub(r"(\.git)?$", "", r))[-2:-1] or [""])[0].lower()
+    out = []
+    for s in siblings:
+        if s["name"] == name:
+            continue
+        why = []
+        if remote and s.get("repo") and ns(remote) and ns(remote) == ns(s["repo"]):
+            why.append("mismo remoto/organización")
+        if owner and s.get("owner") == owner:
+            why.append("mismo bot")
+        if s.get("path") and Path(s["path"]).expanduser().parent == Path(repo_root).parent:
+            why.append("misma carpeta")
+        if len(name.split("-")[0]) > 2 and s["name"].split("-")[0] == name.split("-")[0]:
+            why.append("mismo prefijo")
+        if why:
+            out.append(f"[{s['name']}]({s['name']}.md) ({', '.join(why)})")
+    return out[:8]
+
+
+def sibling_maps(map_dir, extra=()):
+    sibs = {e["name"]: e for e in extra}
+    for p in sorted(Path(map_dir).glob("*.md")) if Path(map_dir).is_dir() else []:
+        if p.name == "README.md" or p.name.endswith(".anexo.md"):
+            continue
+        fm = parse_fm(read_text(p, 4000))
+        if fm.get("project"):
+            sibs.setdefault(p.stem, {"name": p.stem, "path": fm.get("path", ""), "repo": fm.get("repo", ""), "owner": fm.get("owner_bot", "")})
+    return list(sibs.values())
+
+
+def build_map(root, name=None, owner="", max_lines=300, notes="", existing=None, annex_name=None, siblings=()):
+    """(texto_principal_ya_fusionado, texto_anexo | None). Nunca aborta por una seccion que falle."""
+    root = Path(root).resolve()
+    ctx = S.Ctx(root, name or root.name, max_lines, annex_name)
+    remote = re.sub(r"://[^@/]+@", "://", run_git(root, "remote", "get-url", "origin") or "")
+    ctx.related = related_for(ctx.name, root, owner, remote, siblings)
+    pending = existing is None or S_TODO_RE.search(existing) is not None
+    reserve = min(40, max_lines // 5) if pending else 0
+    text = results = None
+    for scale in (1.0, 0.7, 0.45, 0.3, 0.15):
+        ctx.scale = scale
+        results = {b: S.safe(fn, ctx) for b, (fn, _) in AUTO.items() if b != "topology"}
+        ctx.topo_budget = 1
+        if scale <= 0.45:  # presupuesto muy ajustado: omite secciones sin datos
+            results = {b: (None if S.is_empty(r) else r) for b, r in results.items()}
+        if scale <= 0.3:  # ultimo recurso: tambien sin diagrama, vecinos ni estadisticas
+            results.update(diagram=None, related=None, stats=None)
+        results["topology"] = S.safe(S.sec_topology, ctx)
+        fixed = len(_final(assemble(ctx, results, owner, notes), existing).splitlines()) - 1
+        ctx.topo_budget = max(12, max_lines - fixed - reserve)
+        results["topology"] = S.safe(S.sec_topology, ctx)
+        text = _final(assemble(ctx, results, owner, notes), existing)
+        if len(text.splitlines()) <= max_lines:
+            break
+    else:
+        print(f"⚠️  {ctx.name}: el mapa tiene {len(text.splitlines())} líneas (> {max_lines}); recorta secciones rellenadas a mano.", file=sys.stderr)
+    return text, (assemble_annex(ctx, results, f"{Path(annex_name).name.replace('.anexo', '')}") if annex_name else None)
+
+
+S_TODO_RE = re.compile(re.escape(TODO))
+
+
+def _final(new, existing):
+    return merge_maps(new, existing) if existing else new
+
+
+def generate(root, name, owner, max_lines, notes, dest, siblings=()):
+    """Construye y escribe mapa + anexo (si hay destino). Devuelve el texto del mapa principal."""
+    existing = dest.read_text(encoding="utf-8") if dest and dest.exists() else None
+    annex_name = f"{dest.stem}.anexo.md" if dest else None
+    text, annex = build_map(root, name, owner, max_lines, notes, existing, annex_name, siblings)
+    if dest:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        (dest.parent / annex_name).write_text(annex, encoding="utf-8")
+    return text
+
+
+# ---------------------------------------------------------------- list-todo / check-stale
+def list_todo(map_path):
+    try:
+        text = Path(map_path).read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"ERROR: no se puede leer el mapa: {e}", file=sys.stderr)
+        return 2
+    pending = [h for h, s in split_doc(text)[2] if TODO in s]
+    for h in pending:
+        print(f"TODO: {h}")
+    print(f"{len(pending)} secciones pendientes" if pending else "Sin secciones TODO(agent) pendientes")
+    return 1 if pending else 0
+
+
+def check_stale(map_path, target=None):
+    try:
+        fm = parse_fm(Path(map_path).read_text(encoding="utf-8"))
+    except OSError as e:
+        print(f"ERROR: no se puede leer el mapa: {e}", file=sys.stderr)
+        return 2
+    repo, old = Path(target or fm.get("path", "")), fm.get("commit", "")
+    if not old or not repo.is_dir():
+        print("ERROR: el mapa no tiene commit/path válidos en el front matter", file=sys.stderr)
+        return 2
+    head = run_git(repo, "rev-parse", "--short", "HEAD")
+    if not head or run_git(repo, "cat-file", "-t", old) != "commit":
+        print(f"ERROR: no se puede comparar {old} con HEAD en {repo}", file=sys.stderr)
+        return 2
+    if run_git(repo, "rev-parse", old) == run_git(repo, "rev-parse", "HEAD"):
+        print(f"AL DÍA: mapa en {old} = HEAD de {repo.name}")
+        return 0
+    log = run_git(repo, "log", "--oneline", f"{old}..HEAD") or ""
+    files = (run_git(repo, "diff", "--name-only", old, "HEAD") or "").splitlines()
+    dirs = lambda ref: set((run_git(repo, "ls-tree", "-d", "--name-only", ref) or "").splitlines())
+    cfg = [f for f in files if any(fnmatch.fnmatch(Path(f).name.lower(), g.lower()) for g in CONFIG_GLOBS)
+           or "/migrations/" in f or f.endswith(("urls.py", "models.py", ".prisma"))]
+    print(f"VIEJO: mapa en {old}, HEAD en {head} ({len(log.splitlines())} commits, {len(files)} archivos)")
+    print("Commits:\n" + "\n".join("  " + l for l in log.splitlines()[:20]))
+    print("Archivos cambiados:\n" + "\n".join("  " + f for f in files[:30]) + (f"\n  … (+{len(files) - 30})" if len(files) > 30 else ""))
+    print("Carpetas de primer nivel tocadas: " + (", ".join(sorted({f.split('/')[0] for f in files if '/' in f})) or "ninguna"))
+    new_d, gone = dirs("HEAD") - dirs(old), dirs(old) - dirs("HEAD")
+    print("Carpetas nuevas: " + (", ".join(sorted(new_d)) or "ninguna") + " | eliminadas: " + (", ".join(sorted(gone)) or "ninguna"))
+    print("Archivos de config/rutas/modelos cambiados: " + (", ".join(cfg[:15]) or "ninguno"))
+    return 1
+
+
+# ---------------------------------------------------------------- batch
+def batch(list_file, out_dir, max_lines):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for line in read_text(list_file).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        name, path, owner, notes = (c.strip() for c in (line.split("\t") + ["", "", "", ""])[:4])
+        entries.append((name, path, owner, notes))
+    extra = [{"name": n, "path": str(Path(p).expanduser()), "owner": o, "repo": run_git(Path(p).expanduser(), "remote", "get-url", "origin") or ""}
+             for n, p, o, _ in entries if n and Path(p).expanduser().is_dir()]
+    sibs = sibling_maps(out_dir, extra)
+    rows, errors = [], 0
+    for name, path, owner, notes in entries:
+        repo = Path(path).expanduser()
+        if not name or not repo.is_dir():
+            print(f"⚠️  {name or '?'}: ruta inválida ({path})", file=sys.stderr)
+            rows.append((name or "?", path, "", owner, "ERROR", ""))
+            errors += 1
+            continue
         try:
-            entries = sorted(list(current_dir.iterdir()), key=lambda x: (not x.is_dir(), x.name.lower()))
-        except PermissionError:
-            return
-            
-        entries = [e for e in entries if e.name not in DEFAULT_IGNORED_DIRS and not e.name.startswith(".")]
-        
-        for idx, entry in enumerate(entries):
-            is_last = (idx == len(entries) - 1)
-            connector = "└── " if is_last else "├── "
-            child_prefix = "    " if is_last else "│   "
-            
-            if entry.is_dir():
-                lines.append(f"{prefix}{connector}{entry.name}/")
-                _scan(entry, prefix + child_prefix, depth + 1)
-            else:
-                lines.append(f"{prefix}{connector}{entry.name}")
-                
-    _scan(root_path)
-    return "\n".join(lines)
-
-def detect_tech_stack(root_path: Path) -> list:
-    """Detects primary technologies based on config markers in the root directory."""
-    stack = []
-    for file_name, tech in CONFIG_MARKERS.items():
-        if (root_path / file_name).exists():
-            stack.append(f"- **{tech}** (`{file_name}` detected)")
-    return stack if stack else ["- Standard / Unspecified Stack"]
-
-def generate_mermaid_diagram(root_name: str, top_dirs: list) -> str:
-    """Generates a Mermaid.js architectural topology diagram for the target repository."""
-    if not top_dirs:
-        return "```mermaid\ngraph TD\n    Root[\"" + root_name + "\"]\n```"
-    
-    nodes = []
-    links = []
-    clean_root = root_name.replace("-", "_").replace(".", "_")
-    nodes.append(f'    Root["📦 {root_name} Root"]')
-    
-    for idx, d in enumerate(top_dirs):
-        node_id = f"Domain_{idx}_{d.replace('-', '_').replace('.', '_')}"
-        nodes.append(f'    {node_id}["🛡️ /{d}"]')
-        links.append(f'    Root --> {node_id}')
-        
-    diagram = "```mermaid\ngraph TD\n" + "\n".join(nodes) + "\n\n" + "\n".join(links) + "\n```"
-    return diagram
-
-def generate_context_map(root_path: Path, output_file: Path):
-    """Builds the complete markdown context map."""
-    topology = scan_directory_topology(root_path)
-    tech_stack = detect_tech_stack(root_path)
-    
-    # Collect top-level directories for bounded contexts
-    top_dirs = sorted([d.name for d in root_path.iterdir() if d.is_dir() and d.name not in DEFAULT_IGNORED_DIRS and not d.name.startswith(".")])
-    mermaid_diagram = generate_mermaid_diagram(root_path.name, top_dirs)
-    
-    contexts_markdown = []
-    for d_name in top_dirs:
-        readme_path = root_path / d_name / "README.md"
-        has_readme = " (Includes local README.md)" if readme_path.exists() else ""
-        contexts_markdown.append(f"### Domain: `/{d_name}`{has_readme}\n- **Path**: `{d_name}/`\n- **Responsibility**: [Define primary responsibility for {d_name}]\n")
-
-    content = f"""# Project Context Map: {root_path.name}
-
-> **Notice for AI Agents**: This is an automatically generated Context Map representing the static topology of this codebase. Consult this map **BEFORE** reading or editing source files.
-
----
-
-## 1. Tech Stack & Signals
-
-{chr(10).join(tech_stack)}
-
----
-
-## 2. High-Level Folder Topology
-
-```text
-{topology}
-```
-
----
-
-## 3. Visual Architectural Diagram (Target Project)
-
-{mermaid_diagram}
-
----
-
-## 4. Bounded Contexts & Domain Boundaries
-
-{chr(10).join(contexts_markdown) if contexts_markdown else "*No top-level domain subdirectories detected.*"}
-
----
-
-## 5. Agent Execution Guidelines
-1. **Read Map First**: Identify the directory associated with your task.
-2. **Scan Domain**: Zoom into `<domain>/` and check for local `README.md` or exported types.
-3. **Trace Dependencies**: Trace imports before modifying shared models across domain boundaries.
-4. **Token Diet**: Do NOT load unneeded files into the LLM context window.
-"""
-
-    output_file.write_text(content, encoding="utf-8")
-    print(f"✅ Successfully generated Context Map with Mermaid Diagram at: {output_file.resolve()}")
+            text = generate(repo, name, owner, max_lines, notes, out_dir / f"{name}.md", sibs)
+        except Exception as e:  # noqa: BLE001 - un proyecto roto no frena al resto
+            print(f"⚠️  {name}: {type(e).__name__}: {e}", file=sys.stderr)
+            rows.append((name, str(repo), "", owner, "ERROR", ""))
+            errors += 1
+            continue
+        fm = parse_fm(text)
+        rows.append((name, fm.get("path", ""), fm.get("repo", ""), owner, fm.get("commit", ""), fm.get("generated_at", "")))
+        print(f"✅ {name} -> {out_dir / (name + '.md')} (+ anexo)")
+    idx = ["# Mapas de contexto", "", "| Proyecto | Ruta | Repo | Bot dueño | Commit | Fecha |", "|---|---|---|---|---|---|"]
+    idx += [f"| [{n}]({n}.md) | `{p}` | {r} | {o} | {c} | {d} |" for n, p, r, o, c, d in rows]
+    (out_dir / "README.md").write_text("\n".join(idx) + "\n", encoding="utf-8")
+    return 1 if errors else 0
 
 
-def main():
-    target_dir = Path.cwd()
-    if len(sys.argv) > 1:
-        target_dir = Path(sys.argv[1]).resolve()
-        
-    output_path = target_dir / "context-map.md"
-    generate_context_map(target_dir, output_path)
+# ---------------------------------------------------------------- main
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Genera/verifica mapas de contexto v3 (solo lectura sobre el repo).")
+    ap.add_argument("target", nargs="?", default=None, help="repo destino (default: cwd)")
+    ap.add_argument("--output", help="archivo de salida (+ <stem>.anexo.md al lado); no se escribe nada en el repo destino")
+    ap.add_argument("--stdout", action="store_true", help="imprime el mapa principal (sin anexo, si no hay --output)")
+    ap.add_argument("--name", help="nombre del proyecto (default: nombre de carpeta)")
+    ap.add_argument("--owner", default="", help="bot dueño del proyecto")
+    ap.add_argument("--max-lines", type=int, default=300, help="presupuesto del mapa principal")
+    ap.add_argument("--check-stale", metavar="MAP", help="compara el commit del mapa con HEAD")
+    ap.add_argument("--list-todo", metavar="MAP", help="lista secciones TODO(agent) pendientes (exit 1 si hay)")
+    ap.add_argument("--batch", metavar="LISTA.tsv", help="nombre<TAB>ruta<TAB>bot<TAB>notas")
+    ap.add_argument("--out-dir", help="carpeta de salida para --batch")
+    a = ap.parse_args(argv)
+
+    if a.list_todo:
+        return list_todo(a.list_todo)
+    if a.check_stale:
+        return check_stale(a.check_stale, a.target)
+    if a.batch:
+        if not a.out_dir:
+            ap.error("--batch requiere --out-dir")
+        return batch(a.batch, a.out_dir, a.max_lines)
+
+    root = Path(a.target or Path.cwd()).resolve()
+    if not root.is_dir():
+        print(f"ERROR: {root} no es una carpeta", file=sys.stderr)
+        return 2
+    dest = Path(a.output) if a.output else (None if a.stdout else root / "context-map.md")
+    sibs = sibling_maps(dest.parent) if dest else []
+    text = generate(root, a.name or root.name, a.owner, a.max_lines, "", dest, sibs)
+    if dest:
+        print(f"✅ Mapa generado en: {dest.resolve()} (+ {dest.stem}.anexo.md)", file=sys.stderr if a.stdout else sys.stdout)
+    if a.stdout:
+        print(text, end="")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

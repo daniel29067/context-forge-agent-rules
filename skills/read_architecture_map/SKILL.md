@@ -1,27 +1,27 @@
 ---
 name: read_architecture_map
-description: Reads the root project map to understand high-level topology, tech stack, and module boundaries before reading any source code.
+description: Lee primero el mapa de contexto v3 del proyecto (principal; el anexo solo si hace falta) y verifica si está viejo antes de leer código.
 ---
 
 # `read_architecture_map`
 
-## Overview
-Use this skill at the beginning of any task to inspect the project's high-level architecture, module boundaries, and folder conventions.
+## Cuándo
+Al inicio de cualquier tarea, ANTES de leer código o mandar trabajo a un CLI.
 
-## Parameters
-*None*. This skill automatically locates and reads the project's root architecture map (`context-map.md` or `ARCHITECTURE.md`).
+## Pasos
+1. Busca el mapa en este orden:
+   1. `$CONTEXT_MAPS_DIR/<proyecto>.md` (carpeta compartida de mapas)
+   2. `context-map.md` en la raíz del repo (o `ARCHITECTURE.md`)
+2. Si no existe, genéralo con la skill `fill_context_map` (o `generate_context_map.py --output ...`).
+3. Corre `python3 $CONTEXT_FORGE_HOME/scripts/generate_context_map.py --check-stale <MAPA>`.
+   - exit 0: al día, úsalo.
+   - exit 1: viejo; **úsalo igual** pero verifica solo las zonas listadas como cambiadas (carpetas/configs/rutas/modelos).
+   - exit 2: error; trátalo como sin mapa.
+4. **Lee el mapa principal entero** (<= 300 líneas): propósito, flujo, stack, rutas (resumen), tablas (resumen), servicios, comandos/pruebas, despliegue, puntos calientes, "Dónde cambiar X", glosario, riesgos y trampas.
+5. **Abre el anexo (`<proyecto>.anexo.md`, enlazado en el principal) solo si hace falta**: lista completa de rutas, tablas con todas las columnas, índice de archivos (top 40), variables de entorno completas. Búscalo con grep en vez de leerlo entero si buscas un dato.
+6. Si ves secciones `TODO(agent)` que necesitas, usa `--list-todo <MAPA>` y sugiere/ejecuta `fill_context_map`.
+7. Decide qué subcarpeta inspeccionar con `scan_domain_context`.
 
-## Internal Rules & Guidelines
-1. **Targeted Discovery Only**: This skill is strictly for understanding where components and domains live.
-2. **No Premature Code Edits**: The agent is **strictly prohibited** from generating or modifying source code based solely on reading the architecture map.
-3. **Token Conservation**: Never read full source files directly after running this skill. Use `scan_domain_context` to zoom into specific domain subdirectories.
-
-## Standard Execution Workflow
-1. Look for `context-map.md` in the project root directory.
-2. If `context-map.md` is missing, run `scripts/generate_context_map.py` or execute `delegate_context_audit` to spawn the `context-navigator` subagent.
-3. Extract:
-   - Tech Stack & System Architecture.
-   - Folder Topology & Bounded Contexts.
-   - Global Architectural Constraints & Data Flow.
-4. Determine which specific domain subfolder requires deeper inspection.
-
+## Reglas
+- No edites código basándote solo en el mapa.
+- No leas enteros los archivos listados como "más grandes"; usa `scan_domain_context` o rangos de líneas.
