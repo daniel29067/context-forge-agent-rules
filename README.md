@@ -105,8 +105,10 @@ context-forge-agent-rules/
 │   ├── context-map-template.md        # Root context map template for developers
 │   └── domain-readme-template.md      # Local domain README template
 ├── scripts/
-│   ├── generate_context_map.py        # Map generator v3 (--output, --check-stale, --list-todo, --batch)
-│   ├── context_sections.py            # Auto sections (routes, DB, services, files, deploy, git, stats)
+│   ├── generate_context_map.py        # Map generator v3.1 (--output, --check-stale, --list-todo, --check-diagrams, --batch)
+│   ├── context_sections.py            # Auto sections (routes, DB + ER diagram, services, files, deploy + diagram, git, stats)
+│   ├── validate_mermaid.py            # Validates the ```mermaid blocks of a map (+annex): real mmdc or light fallback
+│   ├── setup_mermaid_validator.sh     # Installs mermaid-cli in ~/.local/share/context-forge-mmdc (idempotent)
 │   └── install_skills.sh              # Symlink skills into CLIs (--dry-run)
 ├── tests/                             # unittest suite for the generator
 ├── projects.example.tsv               # Example list for --batch
@@ -126,10 +128,10 @@ context-forge-agent-rules/
 | `read_architecture_map` | Reads root `context-map.md` to map high-level topology and boundaries. | **Prohibited** from making code edits based only on high-level reading. |
 | `scan_domain_context` | Focuses agent attention on a single domain subdirectory. | Restricts inspection solely to local READMEs and interfaces. |
 | `trace_dependencies` | Traces cross-domain entity links before editing shared models. | Reads only import/export lines to prevent breaking integrations. |
-| `generate_architecture_diagram` | Generates/updates visual Mermaid.js topology diagrams for target codebases. | Creates clean `graph TD` diagrams inside `context-map.md` for target projects. |
+| `generate_architecture_diagram` | Generates/updates visual Mermaid.js topology diagrams for target codebases. | Draws the flowchart / sequence diagrams of a map (real names, valid Mermaid) and validates them. |
 | `delegate_context_audit` | Offloads deep architecture discovery to the `context-navigator` subagent. | Offloads context retrieval to a subagent and validates via git pre-commit hook. |
 | `update_context_map` | Mandatory end-of-job step: check stale, regenerate auto sections, edit affected ones. | Keeps maps under 300 lines of metadata. |
-| `fill_context_map` | Fills `TODO(agent)` sections reading only README/configs/entrypoints. | Read-only on the repo; writes to `--output`. |
+| `fill_context_map` | Fills `TODO(agent)` sections and draws the mandatory diagrams reading only README/configs/entrypoints. | Read-only on the repo; writes to `--output`; must end with `validate_mermaid.py` exit 0. |
 | `validate_token_budget` | Estimates token costs prior to multi-file reads. | Falls back to line range slices if budget is exceeded. |
 
 ---
@@ -206,19 +208,20 @@ export CONTEXT_MAPS_DIR=~/shared/context-maps
 | `--output PATH` | Write the map there (+ `<stem>.anexo.md` next to it); **nothing is written in the repo**. Existing map: only auto blocks are regenerated, filled sections are kept, missing v3 sections are added with `TODO(agent)`. |
 | `--stdout` | Print the main map (no files written unless `--output`; no annex). |
 | `--name`, `--owner` | Project name and owner bot (front matter). |
-| `--max-lines N` | Main-map budget, default 300 (the annex has its own 500-line cap). The tree lowers depth first; if still over, list sizes shrink. |
+| `--max-lines N` | Main-map budget, default 300 (the annex has its own 700-line cap). The tree lowers depth first; if still over, list sizes shrink. |
 | `--check-stale MAP` | Compare the map's `commit` vs repo HEAD, list changed commits/files/top-level dirs/config+routes+models files. Exit 0 fresh, 1 stale, 2 error. |
-| `--list-todo MAP` | Print the sections still carrying `<!-- TODO(agent) -->`. Exit 1 if any, 0 if none, 2 error. |
+| `--list-todo MAP` | Print the sections still carrying `<!-- TODO(agent) -->` **and** the mandatory diagrams that are missing or empty (flowchart / sequenceDiagram or `N/A:`). Exit 1 if any, 0 if none, 2 error. |
+| `--check-diagrams MAP [--light]` | Validate every ```` ```mermaid ```` block of the map and its annex (`scripts/validate_mermaid.py`). Exit 0 valid, 1 invalid blocks, 2 error. `--light` forces the node-free validator. |
 | `--batch LIST.tsv --out-dir DIR` | One map + annex per project + `DIR/README.md` index; also suggests related maps (same remote org / owner bot / parent folder / name prefix). |
 No flags = writes `target/context-map.md` (+ `context-map.anexo.md`) in the repo (backwards compatible).
 
 ### Map format v3
-A map is a **main file (<= 300 lines, always read whole)** plus an **optional annex `<project>.anexo.md` (<= 500 lines, opened only when needed)** in the same directory. Everything auto-generated is *metadata only* (names, paths, types): never source code, never secret values (`.env`, `*.pem`, `*.key`, `service-account*`, `.secrets/` are never opened; `.env.example` is read for **names** only). Each auto section is a small, error-tolerant function: if one fails it prints "no detectado" and the rest continues.
+A map is a **main file (<= 300 lines, always read whole)** plus an **optional annex `<project>.anexo.md` (<= 700 lines, opened only when needed)** in the same directory. Everything auto-generated is *metadata only* (names, paths, types): never source code, never secret values (`.env`, `*.pem`, `*.key`, `service-account*`, `.secrets/` are never opened; `.env.example` is read for **names** only). Each auto section is a small, error-tolerant function: if one fails it prints "no detectado" and the rest continues.
 
 | | Before (v2) | Now (v3) |
 | :--- | :--- | :--- |
-| Format | single file, 300 lines | main (<= 300) + annex (<= 500) linked from the main |
-| Front matter | project, path, repo, owner_bot, branch, commit, generated_at, generator_version | + `last_commit_date`, `files_total`, `map_format: 3`, `annex`, `generator_version: 3.0` |
+| Format | single file, 300 lines | main (<= 300) + annex (<= 700) linked from the main |
+| Front matter | project, path, repo, owner_bot, branch, commit, generated_at, generator_version | + `last_commit_date`, `files_total`, `map_format: 3`, `annex`, `generator_version: 3.1` |
 | Routes | none | `METHOD route -> file` for Next (app/pages/api), Astro, SvelteKit, Nuxt, Django (`urls.py`, 1st-level includes), FastAPI/Flask/Express/Nest, React Router, TanStack Router |
 | Database | migration count, model names | tables with columns, types and `FK->` from SQL migrations, Prisma, Django models, SQLAlchemy |
 | External services | none | table `service -> evidence` from dependencies and env var **names** |
@@ -229,9 +232,33 @@ A map is a **main file (<= 300 lines, always read whole)** plus an **optional an
 | Stats | none | files/lines per language, 10 biggest files ("do not read whole") |
 | Agent sections | Purpose, Responsibilities, Deploy, Conventions, Pitfalls, Owner | + Data flow, Glossary, "Where to change X" recipes, Related maps, Risks / do-not-touch |
 | Regeneration | replaces auto blocks | same, plus section-level merge: v2 maps get the new sections appended with `TODO(agent)`, nothing filled is lost |
-| Checks | `--check-stale` | + `--list-todo` |
+| Checks | `--check-stale` | + `--list-todo`, `--check-diagrams` |
 
 Auto blocks are wrapped in `<!-- auto:start X -->` / `<!-- auto:end X -->`; agent sections carry `<!-- TODO(agent) -->` until filled (skill `fill_context_map`). If an auto section overflows its share of the main map it is summarised and the rest goes to the annex.
+
+### Diagrams (v3.1) and validation
+Every map now carries useful diagrams with **real names taken from the code**, in valid Mermaid:
+
+| | Before (v3.0) | Now (v3.1) |
+| :--- | :--- | :--- |
+| Folder diagram (`auto:diagram`) | `graph TD` of top-level folders (little use; the text list already exists) | **removed** (migration deletes it) |
+| Database | tables as text only | **auto `erDiagram`** (`auto:er`): ~18 most-connected entities, <= 6 key columns, FK / one-to-one / M2M relations; the full one (~60 entities) in the annex. Ids sanitised (`agency.Campaign` -> `agency_Campaign`). Omitted if the project has no DB |
+| Deployment | text list | + **auto `flowchart`** (`auto:deploy-diagram`): GitHub workflows -> Vercel / Render / AWS (Fargate) / Docker / Cloudflare / Lovable..., <= 12 nodes, only detected pieces (omitted if none) |
+| Architecture / data flow | optional mermaid hidden in the text section (10 of 28 maps) | **mandatory** section `Diagrama de arquitectura / flujo de datos` (`TODO(agent)`): `flowchart` with clients, app/modules, APIs, services, DBs, queues/cron, external integrations and auth (<= ~25 nodes) |
+| Sequence | none | **mandatory** section `Diagramas de secuencia` (`TODO(agent)`): 1-2 `sequenceDiagram` of real flows (login, main request, job, payment, webhook) or one line `N/A: <reason>` |
+| Validation | none | `scripts/validate_mermaid.py` (real `mmdc`, or light fallback) |
+
+Migration (idempotent, on regeneration): the old `auto:diagram` section is dropped, new sections are added (with `TODO(agent)` where an agent must draw), a single trivial mermaid inside the old "Flujo de datos" section is moved to its new section, everything filled is kept. `--list-todo` also reports a map whose mandatory flowchart / sequence is missing or empty.
+
+**Validate** (`python3 scripts/validate_mermaid.py MAP.md [--light] [--json]`, also checks `MAP.anexo.md`; exit 0 all valid, 1 invalid blocks, 2 error):
+1. Real validator: `mmdc` (mermaid-cli) found via `$MMDC`, `~/.local/share/context-forge-mmdc/node_modules/.bin/mmdc`, or `PATH`. All blocks render in one run (~1-2 s); on failure it bisects and reports block number, line, type and error.
+2. Fallback (no node) or `--light`: first keyword, balanced brackets/quotes, legal node ids, `erDiagram` entity/relationship syntax and known types, `sequenceDiagram` participants/arrows. Stricter on ER types, less complete than `mmdc`. The report states which validator ran.
+
+Install the real validator once (idempotent; uses your system Google Chrome, no Chromium download):
+```bash
+bash scripts/setup_mermaid_validator.sh   # -> ~/.local/share/context-forge-mmdc (needs node + npm)
+```
+Annex cap raised from 500 to **700** lines because the full ER (~300 lines) lives there; the ER block is never truncated (a cut diagram would be invalid). To make room in the main map (<= 300) the generator shrinks other auto lists (topology, hot spots, routes, DB text...) and keeps the ER at >= ~48 lines.
 
 ### Batch
 ```bash
@@ -242,7 +269,7 @@ python3 scripts/generate_context_map.py --batch projects.tsv --out-dir "$CONTEXT
 ### Flow
 1. `read_architecture_map`: look in `$CONTEXT_MAPS_DIR/<project>.md`, then repo `context-map.md`; run `--check-stale`; if stale, use it but verify only changed zones.
 2. `fill_context_map`: a CLI fills the `TODO(agent)` sections reading only README, configs and entrypoints.
-3. `update_context_map`: **mandatory at the end of every code job**: `--check-stale`, regenerate auto sections, hand-edit only affected sections, copy to the shared dir, keep main <= 300 lines (annex <= 500), write "mapa actualizado" in the job report.
+3. `update_context_map`: **mandatory at the end of every code job**: `--check-stale`, regenerate auto sections, hand-edit only affected sections, copy to the shared dir, keep main <= 300 lines (annex <= 700), redraw + validate affected diagrams, write "mapa actualizado" in the job report.
 
 ### Install skills (symlinks)
 ```bash

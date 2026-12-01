@@ -635,7 +635,7 @@ def sec_routes(ctx):
     if not routes:
         return ["_No se detectaron rutas (Next/Astro/SvelteKit/Nuxt/Django/FastAPI/Flask/Express/React Router/TanStack)._"], []
     doms = Counter(route_dom(r) for r in routes)
-    n = ctx.lim(30)
+    n = ctx.lim(20)
     head = f"{len(routes)} rutas · por carpeta: " + ", ".join(f"{d} {c}" for d, c in doms.most_common(8))
     pick = sorted(round_robin(routes, route_dom, n), key=lambda r: (route_dom(r), r[1]))
     main = [head[:200]] + ["- " + fmt_route(r) for r in pick]
@@ -812,7 +812,7 @@ def sec_db(ctx):
                 refs[fk.replace("M2M:", "").lower()] += 1
         score = lambda kv: (len(set(kv[1]["fks"])) + refs.get(kv[0][1].split(".")[-1].lower(), 0), len(kv[1]["cols"]))
         ranked = sorted(tables.items(), key=score, reverse=True)
-        n = ctx.lim(14)
+        n = ctx.lim(6)  # el detalle visual esta en el erDiagram
         lines.append(f"{len(tables)} tablas/modelos (" + ", ".join(f"{k} {v}" for k, v in kinds.items()) + "); más conectadas primero:")
         lines += ["- " + fmt_table(k, t, 6) for k, t in ranked[:n]]
         if len(ranked) > n:
@@ -827,7 +827,7 @@ def sec_db(ctx):
             apps = [d for d, nn in node.items() if isinstance(nn, dict) and ("models.py" in nn or "models" in nn)]
             if "manage.py" in node and apps:
                 lines.append(f"- {'`' + prefix + '/` ' if prefix else ''}Django apps con modelos: " + ", ".join(sorted(apps)[:15]))
-    lines = lines[:ctx.lim(30)]
+    lines = lines[:ctx.lim(14)]
     return lines or ["_No se detectó base de datos gestionada en el repo._"], annex
 
 
@@ -917,7 +917,7 @@ def file_line(ctx, x):
 
 
 def sec_files(ctx):
-    main = [file_line(ctx, x) for x in pick_files(ctx, ctx.lim(15), 5, 5)]
+    main = [file_line(ctx, x) for x in pick_files(ctx, ctx.lim(10), 4, 4)]
     annex = [file_line(ctx, x) for x in pick_files(ctx, ctx.lim(40), 10, 12)]
     return main, annex
 
@@ -978,7 +978,7 @@ def sec_services(ctx):
         return ["_No se detectaron servicios externos (dependencias ni variables de entorno)._"], []
     fmt = lambda r: f"| {r[0]} | {r[1].replace('|', '/')} |"
     head = ["| Servicio | Evidencia |", "|---|---|"]
-    n = ctx.lim(14)
+    n = ctx.lim(10)
     main = head + [fmt(r) for r in rows[:n]] + ([ctx.more(len(rows) - n)] if len(rows) > n else [])
     return main, head + [fmt(r) for r in rows[:ctx.lim(30)]]
 
@@ -1145,10 +1145,10 @@ def sec_hot(ctx):
         main += wrap([f"`{b}`" for b in g["branches"]], 120, ", ")
         main[1] = "Ramas remotas activas: " + main[1]
     main.append("Últimos commits:")
-    main += [f"- `{h}` {d} {EMAIL_RE.sub('<email>', s)[:90]}" for h, d, s in g["commits"][:ctx.lim(15)]]
+    main += [f"- `{h}` {d} {EMAIL_RE.sub('<email>', s)[:90]}" for h, d, s in g["commits"][:ctx.lim(8)]]
     top = g["files"].most_common(15)
     if top:
-        w = wrap([f"`{f}` ({c})" for f, c in top[:ctx.lim(15)]], 120, " · ")
+        w = wrap([f"`{f}` ({c})" for f, c in top[:ctx.lim(10)]], 120, " · ")
         main += ["Archivos más modificados (90 días): " + w[0]] + w[1:]
     if g["dirs"]:
         main.append("Carpetas más activas: " + ", ".join(f"`{d}` ({c})" for d, c in g["dirs"].most_common(8)))
@@ -1200,13 +1200,13 @@ def sec_stats(ctx):
         return None
     langs, lines_of = r
     ranked = sorted(langs.items(), key=lambda kv: -kv[1][1])
-    big = sorted((f for f in lines_of), key=lambda f: -ctx.size(f))[:max(3, ctx.lim(10))]
+    big = sorted((f for f in lines_of), key=lambda f: -ctx.size(f))[:max(3, ctx.lim(8))]
     total = sum(v[1] for v in langs.values())
     main = [f"{len(ctx.files)} archivos · ~{total:,} líneas (aprox.). " + " · ".join(f"{k} {v[0]} arch/~{v[1]:,} l" for k, v in ranked[:6])]
     main += [f"**Los {len(big)} archivos más grandes (NO leerlos enteros; usa grep/rangos):**"]
     main += [f"- `{f}` ({ctx.size(f) // 1024} KB, ~{lines_of[f]:,} l)" for f in big]
     annex = ["| Lenguaje | Archivos | Líneas~ |", "|---|---|---|"] + [f"| {k} | {v[0]} | {v[1]:,} |" for k, v in ranked[:20]]
-    return main[:ctx.lim(14)], annex
+    return main[:ctx.lim(11)], annex
 
 
 # ---------------------------------------------------------------- topologia / diagrama
@@ -1246,14 +1246,184 @@ def render_tree(tree, name, budget):
     return "\n".join(lines[:budget - 1] + [f"… (+{len(lines) - budget + 1} líneas omitidas)"])
 
 
-def sec_diagram(ctx):
-    dirs = top_dirs(ctx.tree)
-    ident = lambda s: re.sub(r"\W", "_", s)
-    kids = " & ".join(f'D{i}_{ident(d)}["/{d}"]' for i, d in enumerate(dirs[:10]))
-    if len(dirs) > 10:
-        kids += f' & More["… +{len(dirs) - 10}"]'
-    body = f'    Root["📦 {ctx.name}"]' + (f" --> {kids}" if kids else "")
-    return ["```mermaid", "graph TD", body, "```"], []
+# ---------------------------------------------------------------- diagramas automaticos (Mermaid)
+def mm_id(s, prefix="t"):
+    """Identificador Mermaid seguro: solo [A-Za-z0-9_] (agency.Campaign -> agency_Campaign)."""
+    s = re.sub(r"\W", "_", str(s)) or prefix
+    return s if re.match(r"[A-Za-z_]", s) else f"{prefix}_{s}"
+
+
+def mm_label(s, n=40):
+    """Texto seguro para etiquetas entre comillas (sin comillas, saltos ni corchetes angulares)."""
+    return re.sub(r'["\n\r<>]', " ", str(s)).strip()[:n]
+
+
+ER_TYPES = (("uuid", "uuid"), ("timestamp", "datetime"), ("datetime", "datetime"), ("date", "date"), ("bool", "boolean"),
+            ("bigint", "int"), ("int", "int"), ("serial", "int"), ("float", "float"), ("double", "float"), ("real", "float"),
+            ("numeric", "decimal"), ("decimal", "decimal"), ("money", "decimal"), ("json", "json"), ("bytea", "binary"),
+            ("blob", "binary"), ("binary", "binary"))
+
+
+def er_type(t):
+    t = str(t).lower()
+    return next((v for k, v in ER_TYPES if k in t), "string")
+
+
+def er_relations(tables):
+    """[(padre, hijo, etiqueta, cardinalidad)] entre tablas conocidas; resuelve nombres cortos (Django/Prisma/SQL)."""
+    by_full = {k[1]: k for k in tables}
+    by_short = {}
+    for k in tables:
+        by_short.setdefault(k[1].split(".")[-1].lower(), []).append(k)
+
+    def resolve(tgt, src):
+        if tgt in by_full:
+            return by_full[tgt]
+        cands = by_short.get(tgt.split(".")[-1].lower(), [])
+        app = src[1].split(".")[0] if "." in src[1] else None
+        same = [c for c in cands if app and c[1].startswith(app + ".")]
+        return (same or cands)[0] if len(same or cands) == 1 else None
+
+    rels, seen, fk_types = [], set(), {}
+
+    def add(parent, child, label, card):
+        key = (parent, child, label, card)
+        if key not in seen:
+            seen.add(key)
+            rels.append(key)
+
+    for k, t in tables.items():
+        covered = set()
+        for name, typ, _pk, tgt in t["cols"]:
+            dst = tgt and resolve(tgt, k)
+            if not dst:
+                continue
+            covered.add(tgt.split(".")[-1].lower())
+            pk = next((c[1] for c in tables[dst]["cols"] if c[2]), "")
+            fk_types[(k, name)] = er_type(pk) if pk and pk not in ("fk", "o2o") else "int"
+            if typ == "m2m":
+                add(k, dst, name, "}o--o{")
+            else:
+                add(dst, k, name, "||--o|" if typ == "o2o" else "||--o{")
+        for fk in dict.fromkeys(t["fks"]):
+            m2m = fk.startswith("M2M:")
+            tgt = fk.replace("M2M:", "")
+            dst = resolve(tgt, k)
+            if dst and tgt.split(".")[-1].lower() not in covered:
+                add(k, dst, "m2m", "}o--o{") if m2m else add(dst, k, "fk", "||--o{")
+    return rels, fk_types
+
+
+def er_diagram(tables, rels, fk_types, n_max, c_max, c_min, n_min, budget):
+    """Lineas de un erDiagram que caben en `budget`: prefiere columnas (c_max..c_min) y recorta entidades."""
+    deg = Counter()
+    for p, c, _, _ in rels:
+        deg[p] += 1
+        deg[c] += 1
+    ranked = sorted(tables, key=lambda k: (-deg[k], -len(tables[k]["cols"]), k[1]))[:n_max]
+    ids, used = {}, set()
+    for k in ranked:
+        base, i = mm_id(k[1]), 2
+        nm = base
+        while nm in used:
+            nm, i = f"{base}_{i}", i + 1
+        used.add(nm)
+        ids[k] = nm
+
+    def build(n, c):
+        keep = ranked[:n]
+        out = ["erDiagram"]
+        for p, ch, lab, card in rels:
+            if p in keep and ch in keep:
+                out.append(f'    {ids[p]} {card} {ids[ch]} : "{mm_label(lab, 24)}"')
+        for k in keep:
+            cols = tables[k]["cols"]
+            order = [x for x in cols if x[2]] + [x for x in cols if x[3] and not x[2]] + [x for x in cols if not x[2] and not x[3]]
+            order = [x for x in order if x[1] != "m2m" and x[1] != x[3]]  # M2M y relaciones Prisma no son columnas
+            out.append(f"    {ids[k]} {{")
+            for name, typ, pk, tgt in order[:c]:
+                t = fk_types.get((k, name)) if typ in ("fk", "o2o") else er_type(typ)
+                out.append(f"        {t or 'int'} {mm_id(name, 'c')}" + (" PK" if pk else " FK" if tgt else ""))
+            out.append("    }")
+        return out
+
+    if not ranked:
+        return None, 0
+    n_lo = min(n_min, len(ranked))
+    for c in range(c_max, c_min - 1, -1):
+        for n in range(len(ranked), n_lo - 1, -1):
+            lines = build(n, c)
+            if len(lines) + 2 <= budget:
+                return lines, n
+    n = len(ranked)
+    while n > 3 and len(build(n, c_min)) + 2 > budget:
+        n -= 1
+    return build(n, c_min), n
+
+
+def sec_er(ctx):
+    tables = all_tables(ctx)
+    if not tables:
+        return None
+    rels, fk_types = er_relations(tables)
+    # el ER tiene prioridad sobre otras listas auto: su presupuesto no baja de ~48 lineas al apretar el mapa
+    main, n_main = er_diagram(tables, rels, fk_types, 18, 6, 2, 10, max(min(48, ctx.max_lines // 6), ctx.lim(70)))
+    annex, _ = er_diagram(tables, rels, fk_types, 60, 6, 2, 40, ctx.max_lines)  # no depende de la escala del principal
+    fence = lambda ls: ["```mermaid"] + ls + ["```"]
+    note = f"_{n_main} de {len(tables)} entidades (las más conectadas); relaciones solo entre ellas." + (" Completo en el anexo._" if ctx.annex else "_")
+    return ([note] if len(tables) > n_main else []) + fence(main), (fence(annex) if annex and ctx.annex else [])
+
+
+DEPLOY_KEYS = (("Vercel", r"vercel"), ("Render", r"render"), ("AWS", r"aws|ecr|ecs|cdk|fargate"), ("Docker", r"docker"),
+               ("Cloudflare", r"cloudflare|wrangler"), ("Fly.io", r"fly(ctl)?"), ("Netlify", r"netlify"), ("Firebase", r"firebase"),
+               ("Supabase", r"supabase"), ("Databricks", r"databricks"))
+
+
+def sec_deploy_diagram(ctx):
+    """flowchart pequeno (<= 12 nodos) solo con piezas detectadas: workflows de GitHub -> plataformas."""
+    plats = {}  # nombre -> etiqueta
+    if ctx.named("vercel.json"):
+        plats["Vercel"] = "Vercel"
+    for f in ctx.named("render.yaml")[:1]:
+        names = re.findall(r"^\s*-\s*type:\s*(\w+)\s*\n(?:\s+.*\n?){0,12}?\s+name:\s*(\S+)", ctx.read(f), re.M)
+        plats["Render"] = "Render" + (": " + ", ".join(n for _, n in names[:3]) if names else "")
+    for f in ctx.named("cdk.json")[:1]:
+        d = os.path.dirname(f)
+        stacks = [x for x in ctx.files if x.startswith(d + "/" if d else "") and re.search(r"stack", x.rsplit("/", 1)[-1], re.I) and x.endswith((".py", ".ts"))]
+        farg = any(re.search(r"fargate|ApplicationLoadBalancedFargate", ctx.read(x), re.I) for x in stacks[:4])
+        plats["AWS"] = "AWS CDK" + (" (ECS Fargate)" if farg else "")
+    if ctx.named("dockerfile*"):
+        plats["Docker"] = "Docker (imagen)"
+    for f in ctx.named("wrangler.toml")[:1]:
+        nm = re.search(r"^name\s*=\s*\"([^\"]+)", ctx.read(f), re.M)
+        plats["Cloudflare"] = "Cloudflare Worker" + (f": {nm.group(1)}" if nm else "")
+    if ctx.named("fly.toml"):
+        plats["Fly.io"] = "Fly.io"
+    if ctx.named("netlify.toml"):
+        plats["Netlify"] = "Netlify"
+    if ctx.named("firebase.json"):
+        plats["Firebase"] = "Firebase"
+    if any(f.endswith("supabase/config.toml") for f in ctx.files):
+        plats["Supabase"] = "Supabase (migraciones)"
+    if ctx.named("databricks.yml"):
+        plats["Databricks"] = "Databricks bundle"
+    if ctx.has_dep("lovable-tagger"):
+        plats["Lovable"] = "Lovable"
+    if not plats:
+        return None
+    wf_dir = ctx.root / ".github" / "workflows"
+    wfs = sorted(wf_dir.glob("*.y*ml"))[:12] if wf_dir.is_dir() else []
+    wf_text = {p.name: ctx.read(f".github/workflows/{p.name}").lower() for p in wfs}
+    nodes = ["Dev"]
+    lines = ["flowchart LR", '    Dev["git push / PR"]']
+    if wfs:
+        names = ", ".join(p.name for p in wfs[:3]) + (f" +{len(wfs) - 3}" if len(wfs) > 3 else "")
+        lines.append(f'    Dev --> GH["GitHub Actions: {mm_label(names, 60)}"]')
+    for key, label in list(plats.items())[:10]:
+        pat = dict(DEPLOY_KEYS).get(key)
+        via_gh = bool(wfs and pat and any(re.search(pat, t) for t in wf_text.values()))
+        lines.append(f'    {"GH" if via_gh else "Dev"} --> {mm_id(key)}["{mm_label(label)}"]')
+    return ["```mermaid"] + lines + ["```"], []
 
 
 def sec_related(ctx):

@@ -17,8 +17,8 @@ Al inicio de cualquier tarea, ANTES de leer código o mandar trabajo a un CLI.
    - exit 0: al día, úsalo.
    - exit 1: viejo; **úsalo igual** pero verifica solo las zonas listadas como cambiadas (carpetas/configs/rutas/modelos).
    - exit 2: error; trátalo como sin mapa.
-4. **Lee el mapa principal entero** (<= 300 líneas): propósito, flujo, stack, rutas (resumen), tablas (resumen), servicios, comandos/pruebas, despliegue, puntos calientes, "Dónde cambiar X", glosario, riesgos y trampas.
-5. **Abre el anexo (`<proyecto>.anexo.md`, enlazado en el principal) solo si hace falta**: lista completa de rutas, tablas con todas las columnas, índice de archivos (top 40), variables de entorno completas. Búscalo con grep en vez de leerlo entero si buscas un dato.
+4. **Lee el mapa principal entero** (<= 300 líneas). **Mira primero el `Diagrama de arquitectura / flujo de datos`** (qué piezas hay y cómo se hablan) y, si tu tarea toca un flujo, los `Diagramas de secuencia` y el `Diagrama de base de datos` (ER). Luego: propósito, flujo, stack, rutas (resumen), tablas (resumen), servicios, comandos/pruebas, despliegue, puntos calientes, "Dónde cambiar X", glosario, riesgos y trampas.
+5. **Abre el anexo (`<proyecto>.anexo.md`, enlazado en el principal) solo si hace falta**: lista completa de rutas, tablas con todas las columnas, ER completo (hasta ~60 entidades), índice de archivos (top 40), variables de entorno completas. Búscalo con grep en vez de leerlo entero si buscas un dato.
 6. Si ves secciones `TODO(agent)` que necesitas, usa `--list-todo <MAPA>` y sugiere/ejecuta `fill_context_map`.
 7. Decide qué subcarpeta inspeccionar con `scan_domain_context`.
 

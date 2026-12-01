@@ -15,7 +15,7 @@ Use this skill when introducing new modules, performing system-wide refactoring,
 ## Internal Rules & Guidelines
 1. **Targeted Abstraction**: Diagram bounded contexts, top-level domains, and key data paths. Do NOT plot every individual source code file.
 2. **Mermaid Standards**: Output valid Mermaid.js syntax inside ` ```mermaid ` blocks.
-3. **Embed in Context Map**: Insert the generated diagram into Section 3 of `context-map.md` or the target domain's `README.md`.
+3. **Embed in Context Map**: In v3.1 maps put it in the section `Diagrama de arquitectura / flujo de datos` (flowchart) or `Diagramas de secuencia` (sequenceDiagram) of the map; the folder diagram no longer exists. Follow the Mermaid rules of `fill_context_map` (simple ids, quoted labels, real names) and finish with `python3 scripts/validate_mermaid.py <map>` until exit 0.
 
 ## Execution Steps
 1. Scan top-level directories and module imports using `read_architecture_map` and `trace_dependencies`.

@@ -5,7 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "generate_context_map.py"
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+SCRIPT = SCRIPTS / "generate_context_map.py"
+sys.path.insert(0, str(SCRIPTS))
+import validate_mermaid as V  # noqa: E402
 SECRET = "SUPERSECRETVALUE123"
 
 
@@ -129,6 +132,10 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("ERROR", idx)
 
 
+ARCH_OK = "```mermaid\nflowchart LR\n    Web[\"Navegador\"] --> API[\"Django: core.urls\"]\n    API --> DB[(PostgreSQL)]\n```"
+SEQ_OK = "```mermaid\nsequenceDiagram\n    participant U as Usuario\n    U->>API: GET /health/\n    API-->>U: 200\n```"
+
+
 def write(repo, rel, text=""):
     f = Path(repo) / rel
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -186,7 +193,7 @@ class V3Tests(unittest.TestCase):
         self.annex = (self.base / "maps" / "rich.anexo.md").read_text()
 
     def test_front_matter_v3(self):
-        for key in ("generator_version: 3.0", "map_format: 3", "last_commit_date:", "files_total:", "annex: rich.anexo.md"):
+        for key in ("generator_version: 3.1", "map_format: 3", "last_commit_date:", "files_total:", "annex: rich.anexo.md"):
             self.assertIn(key, self.text)
 
     def test_django_and_next_routes(self):
@@ -237,7 +244,7 @@ class V3Tests(unittest.TestCase):
 
     def test_budgets(self):
         self.assertLessEqual(len(self.text.splitlines()), 300)
-        self.assertLessEqual(len(self.annex.splitlines()), 500)
+        self.assertLessEqual(len(self.annex.splitlines()), 700)
         big = self.base / "bigroutes"
         write(big, "manage.py")
         write(big, "app/urls.py", "urlpatterns = [\n" + "".join(f"  path('r{i}/', v.f{i}, name='n{i}'),\n" for i in range(900)) + "]\n")
@@ -245,7 +252,7 @@ class V3Tests(unittest.TestCase):
         commit(big)
         gen(str(big), "--output", str(self.base / "m" / "big.md"))
         self.assertLessEqual(len((self.base / "m" / "big.md").read_text().splitlines()), 300)
-        self.assertLessEqual(len((self.base / "m" / "big.anexo.md").read_text().splitlines()), 500)
+        self.assertLessEqual(len((self.base / "m" / "big.anexo.md").read_text().splitlines()), 700)
 
     def test_target_untouched(self):
         status = subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, capture_output=True, text=True)
@@ -260,8 +267,12 @@ class V3Tests(unittest.TestCase):
         strip = lambda t: "\n".join(l for l in t.splitlines() if not l.startswith("generated_at"))
         self.assertEqual(strip(again), strip(self.text))  # regenerar no duplica nada
         filled = self.text
+        todo_diag = gen("--list-todo", str(self.out)).stdout  # los diagramas obligatorios figuran como pendientes
+        self.assertIn("Diagrama de arquitectura / flujo de datos", todo_diag)
+        self.assertIn("Diagramas de secuencia", todo_diag)
         for h in re.findall(r"^## (.+)$", filled, re.M):
-            filled = filled.replace(f"## {h}\n<!-- TODO(agent) -->", f"## {h}\nlisto")
+            body = {"Diagrama de arquitectura / flujo de datos": ARCH_OK, "Diagramas de secuencia": SEQ_OK}.get(h, "listo")
+            filled = re.sub(rf"(## {re.escape(h)}\n)<!-- TODO\(agent\) -->[^\n]*", lambda m: m.group(1) + body, filled)
         self.out.write_text(filled)
         self.assertEqual(gen("--list-todo", str(self.out)).returncode, 0)
 
@@ -294,6 +305,203 @@ class V3Tests(unittest.TestCase):
         self.assertTrue((out / "rich-api.anexo.md").exists())
         ui = (out / "rich-ui.md").read_text()
         self.assertIn("[rich-api](rich-api.md)", ui)  # vecino por mismo bot/prefijo
+
+
+def mm(text):
+    return f"```mermaid\n{text}\n```\n"
+
+
+def light_errors(text):
+    return V.light_check(text)
+
+
+class DiagramTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def gen_map(self, repo, name="m"):
+        out = self.base / "maps" / f"{name}.md"
+        r = gen(str(repo), "--output", str(out), "--name", name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return out, out.read_text(), (out.parent / f"{name}.anexo.md").read_text()
+
+    # ---- erDiagram automatico
+    def test_er_sanitized_ids_fk_and_m2m(self):
+        repo = make_rich_repo(self.base)
+        _, text, annex = self.gen_map(repo)
+        self.assertIn("## Diagrama de base de datos", text)
+        er = text[text.index("<!-- auto:start er -->"):text.index("<!-- auto:end er -->")]
+        self.assertIn("erDiagram", er)
+        self.assertIn("shop_Item", er)  # shop.Item -> shop_Item
+        self.assertNotIn("shop.Item", er)
+        self.assertIn('orgs ||--o{ users : "org_id"', er)  # FK de SQL
+        self.assertIn('shop_Item }o--o{ shop_Cat : "tags"', er)  # M2M de Django
+        self.assertIn('User ||--o{ Post : "author"', er)  # Prisma
+        self.assertIn("uuid id PK", er)
+        self.assertIn("auto:start er", annex)
+        self.assertEqual(V.validate_light(V.extract_blocks(self.base / "maps" / "m.md")).get(0), None)
+        for ent in re.findall(r"^    (\S+) (?:\{|[|}o]{2}--)", er, re.M):
+            self.assertRegex(ent, r"^[A-Za-z0-9_]+$")
+
+    def test_er_caps_entities_main_and_annex(self):
+        repo = Path(self.base) / "many"
+        write(repo, "manage.py")
+        models = "from django.db import models\n" + "".join(
+            f"class M{i}(models.Model):\n    name = models.CharField(max_length=5)\n"
+            + (f"    parent = models.ForeignKey('M{i // 2}', on_delete=models.CASCADE)\n" if i else "")
+            + "    a = models.IntegerField()\n    b = models.IntegerField()\n    c = models.IntegerField()\n    d = models.IntegerField()\n    e = models.IntegerField()\n"
+            for i in range(90))
+        write(repo, "big/models.py", models)
+        sh(repo, "git", "init", "-q")
+        commit(repo)
+        out, text, annex = self.gen_map(repo, "many")
+        count = lambda t: len(re.findall(r"^    \w+ \{$", t, re.M))
+        er_main = text[text.index("<!-- auto:start er -->"):text.index("<!-- auto:end er -->")]
+        er_annex = annex[annex.index("<!-- auto:start er -->"):annex.index("<!-- auto:end er -->")]
+        self.assertTrue(0 < count(er_main) <= 18, count(er_main))
+        self.assertTrue(18 < count(er_annex) <= 60, count(er_annex))
+        self.assertLessEqual(max(len(re.findall(r"^        \w+ \w+", b, re.M)) for b in er_main.split("    }")), 6)
+        self.assertLessEqual(len(text.splitlines()), 300)
+        self.assertLessEqual(len(annex.splitlines()), 700)
+        self.assertEqual(light_errors(MM_BLOCK.search(er_annex).group(1)), [])  # el recorte no rompe el diagrama
+
+    def test_no_db_no_er_section(self):
+        plain = Path(self.base) / "plain"
+        write(plain, "index.html", "<html></html>")
+        sh(plain, "git", "init", "-q")
+        commit(plain)
+        _, text, annex = self.gen_map(plain, "plain")
+        self.assertNotIn("Diagrama de base de datos", text)
+        self.assertNotIn("auto:start er", text + annex)
+        self.assertNotIn("auto:start diagram", text)
+
+    # ---- diagrama de despliegue
+    def test_deploy_diagram_only_with_detected_pieces(self):
+        repo = Path(self.base) / "dep"
+        write(repo, "vercel.json", "{}")
+        write(repo, ".github/workflows/deploy.yml", "name: Deploy\non: push\njobs:\n  d:\n    runs-on: x\n    steps:\n      - run: vercel deploy\n")
+        sh(repo, "git", "init", "-q")
+        commit(repo)
+        _, text, _ = self.gen_map(repo, "dep")
+        dd = text[text.index("<!-- auto:start deploy-diagram -->"):text.index("<!-- auto:end deploy-diagram -->")]
+        self.assertIn('GH["GitHub Actions: deploy.yml"]', dd)
+        self.assertIn('GH --> Vercel["Vercel"]', dd)
+        self.assertLessEqual(len(re.findall(r"\[\"", dd)), 12)
+        nothing = Path(self.base) / "nothing"
+        write(nothing, "a.py", "x=1\n")
+        sh(nothing, "git", "init", "-q")
+        commit(nothing)
+        _, text2, _ = self.gen_map(nothing, "nothing")
+        self.assertNotIn("Diagrama de despliegue", text2)
+
+    # ---- migracion v3.0 -> v3.1
+    def test_migration_removes_old_diagram_keeps_filled(self):
+        repo = make_rich_repo(self.base)
+        old = self.base / "old.md"
+        old.write_text(
+            "---\nproject: rich\npath: " + str(repo) + "\ngenerator_version: 3.0\nmap_format: 3\n---\n\n# Mapa de contexto: rich\n\n"
+            "## Propósito\nPropósito rellenado.\n\n## Flujo de datos / arquitectura\n- Texto del flujo.\n"
+            + mm("flowchart LR\n    A[Web] --> B[API]\n    B --> C[DB]") + "\n"
+            "## Stack y señales\n<!-- auto:start stack -->\nviejo\n<!-- auto:end stack -->\n\n"
+            "## Diagrama\n<!-- auto:start diagram -->\n" + mm("graph TD\n    Root --> D0") + "<!-- auto:end diagram -->\n\n"
+            "## Trampas conocidas\nNo tocar X.\n")
+        for _ in range(2):  # idempotente
+            self.assertEqual(gen(str(repo), "--output", str(old), "--name", "rich").returncode, 0)
+            new = old.read_text()
+        self.assertNotIn("auto:start diagram", new)
+        self.assertNotIn("## Diagrama\n", new)
+        for kept in ("Propósito rellenado.", "- Texto del flujo.", "No tocar X."):
+            self.assertIn(kept, new)
+        self.assertIn("generator_version: 3.1", new)
+        self.assertIn("map_format: 3", new)
+        sec = dict((h, s) for h, s in re.findall(r"^## (.+)\n((?:(?!^## ).*\n?)*)", new, re.M))
+        self.assertIn("A[Web] --> B[API]", sec["Diagrama de arquitectura / flujo de datos"])  # mermaid trivial movido
+        self.assertNotIn("mermaid", sec["Flujo de datos / arquitectura"])
+        self.assertIn("TODO(agent)", sec["Diagramas de secuencia"])
+        self.assertEqual(new.count("## Diagrama de arquitectura"), 1)
+        self.assertEqual(new.count("auto:start er"), 1)
+        out = gen("--list-todo", str(old)).stdout
+        self.assertIn("Diagramas de secuencia", out)
+        self.assertNotIn("Diagrama de arquitectura", out)  # ya tiene flowchart
+
+    # ---- list-todo
+    def test_list_todo_flags_missing_or_empty_diagrams(self):
+        repo = make_rich_repo(self.base)
+        out, text, _ = self.gen_map(repo, "rich")
+        todo = gen("--list-todo", str(out)).stdout
+        self.assertIn("Diagrama de arquitectura / flujo de datos", todo)
+        self.assertIn("Diagramas de secuencia", todo)
+        strip_todo = lambda t: re.sub(r"<!-- TODO\(agent\) -->[^\n]*", "listo", t)
+        empty = strip_todo(text).replace("## Diagrama de arquitectura / flujo de datos\nlisto", "## Diagrama de arquitectura / flujo de datos\n" + mm("flowchart LR"))
+        out.write_text(empty)
+        todo = gen("--list-todo", str(out)).stdout
+        self.assertIn("falta un flowchart", todo)  # sin TODO pero vacio => pendiente
+        self.assertIn("falta un sequenceDiagram", todo)
+        ok = text
+        ok = re.sub(r"(## Diagrama de arquitectura / flujo de datos\n)<!-- TODO\(agent\) -->[^\n]*", lambda m: m.group(1) + mm("flowchart LR\n    A[Web] --> B[API]\n    B --> C[DB]"), ok)
+        ok = re.sub(r"(## Diagramas de secuencia\n)<!-- TODO\(agent\) -->[^\n]*", lambda m: m.group(1) + "N/A: sitio estático", ok)
+        out.write_text(strip_todo(ok))
+        self.assertEqual(gen("--list-todo", str(out)).returncode, 0)
+
+    # ---- validador ligero
+    def test_light_accepts_good_diagrams(self):
+        good = [
+            "flowchart LR\n    subgraph Clientes\n        B[\"Navegador\"]\n    end\n    B -->|\"POST /api/x\"| API[\"Django (core.urls)\"]\n    API --> DB[(PostgreSQL)]",
+            "erDiagram\n    a_B ||--o{ c_D : \"fk\"\n    a_B {\n        uuid id PK\n        string name\n    }\n    c_D {\n        int b FK\n    }",
+            "sequenceDiagram\n    participant U as Usuario\n    participant API\n    U->>API: POST /login/\n    API-->>U: 200 token\n    loop cada 5 min\n        API->>API: sync()\n    end",
+        ]
+        for g in good:
+            self.assertEqual(light_errors(g), [], g)
+
+    def test_light_rejects_bad_diagrams(self):
+        bad = {
+            "corchete sin cerrar": "flowchart LR\n    A[Web --> B[API]",
+            "comillas sin cerrar": "flowchart LR\n    A[\"Web] --> B",
+            "id ilegal": "flowchart LR\n    A-B --> C",
+            "end como id": "flowchart LR\n    A --> end",
+            "paréntesis sin comillas": "flowchart LR\n    A[Django (core)] --> B",
+            "subgraph sin end": "flowchart LR\n    subgraph X\n        A --> B",
+            "primera palabra": "flowchrt LR\n    A --> B",
+            "er sin etiqueta": "erDiagram\n    A ||--o{ B",
+            "er tipo desconocido": "erDiagram\n    A {\n        cosa id\n    }",
+            "er atributo mal formado": "erDiagram\n    A {\n        uuid\n    }",
+            "er entidad sin cerrar": "erDiagram\n    A {\n        uuid id PK",
+            "seq mensaje inválido": "sequenceDiagram\n    A -> B hola",
+            "seq punto y coma": "sequenceDiagram\n    A->>B: hola; adios",
+            "seq sin end": "sequenceDiagram\n    loop x\n        A->>B: m",
+        }
+        for why, text in bad.items():
+            self.assertTrue(light_errors(text), why)
+
+    def test_check_diagrams_cli_exit_codes(self):
+        good, bad = self.base / "good.md", self.base / "bad.md"
+        good.write_text("# t\n" + mm("flowchart LR\n    A --> B"))
+        bad.write_text("# t\n" + mm("flowchart LR\n    A[x --> B") + mm("flowchart LR\n    A --> B"))
+        self.assertEqual(gen("--check-diagrams", str(good), "--light").returncode, 0)
+        r = gen("--check-diagrams", str(bad), "--light")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("bloque 1", r.stdout)
+        self.assertIn("ligero", r.stdout)
+        self.assertEqual(gen("--check-diagrams", str(self.base / "nope.md"), "--light").returncode, 2)
+        j = subprocess.run([sys.executable, str(SCRIPTS / "validate_mermaid.py"), str(bad), "--light", "--json"], capture_output=True, text=True)
+        self.assertEqual(j.returncode, 1)
+        self.assertEqual([b["ok"] for b in __import__("json").loads(j.stdout)["blocks"]], [False, True])
+
+    @unittest.skipUnless(V.find_mmdc(), "mmdc no instalado (scripts/setup_mermaid_validator.sh)")
+    def test_real_mmdc_validates_and_bisects(self):
+        f = self.base / "real.md"
+        f.write_text("# t\n" + mm("flowchart LR\n    A --> B") + mm("erDiagram\n    A ||--o{ B : \"x\"")
+                     + mm("flowchart LR\n    A[x --> B") + mm("sequenceDiagram\n    A->>B: hola"))
+        r = V.validate([f])
+        self.assertIn("mmdc", r["validator"])
+        self.assertEqual([b["ok"] for b in r["blocks"]], [True, True, False, True])
+        self.assertIn("Parse error", r["blocks"][2]["error"])
+        self.assertEqual(gen("--check-diagrams", str(f)).returncode, 1)
+
+
+MM_BLOCK = re.compile(r"```mermaid\n(.*?)```", re.S)
 
 
 if __name__ == "__main__":

@@ -5,10 +5,11 @@ generate_context_map.py - Generador de "mapas de contexto" v3 para agentes (solo
 Modos:
   generar (default)      generate_context_map.py [target] [--output P] [--stdout] [--name N] [--owner B]
   --check-stale MAP      compara el commit del mapa con HEAD (exit 0 al dia, 1 viejo, 2 error)
-  --list-todo MAP        imprime las secciones TODO(agent) pendientes (exit 1 si hay, 0 si no, 2 error)
+  --list-todo MAP        imprime las secciones TODO(agent) pendientes y los diagramas obligatorios que faltan (exit 1 si hay, 0 si no, 2 error)
+  --check-diagrams MAP   valida todos los bloques mermaid del mapa y su anexo (scripts/validate_mermaid.py; exit 0/1/2)
   --batch LISTA --out-dir DIR   un mapa (+ anexo) por proyecto + DIR/README.md indice
 
-Salida: mapa principal (<= 300 lineas) + anexo opcional <stem>.anexo.md (<= 500 lineas) en el mismo directorio.
+Salida: mapa principal (<= 300 lineas) + anexo opcional <stem>.anexo.md (<= 700 lineas) en el mismo directorio.
 Solo LEE el repo destino. Solo escribe en --output / --out-dir (o target/context-map.md si no se da nada).
 Nunca incluye codigo fuente ni valores de variables de entorno (jamas abre .env). Secciones en context_sections.py.
 """
@@ -24,16 +25,19 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import context_sections as S  # noqa: E402
 
-VERSION, FORMAT = "3.0", 3
-ANNEX_MAX = 500
+VERSION, FORMAT = "3.1", 3
+ANNEX_MAX = 700  # el erDiagram completo (~300 lineas) vive en el anexo; el resto sigue siendo ~400
 TODO = "<!-- TODO(agent) -->"
 CONFIG_GLOBS = S.CONFIG_GLOBS
 run_git, read_text = S.run_git, S.read_text
 
 # (encabezado, bloque auto | None, pista TODO | None). Orden canonico del mapa principal.
+H_FLOW, H_ARCH, H_SEQ = "Flujo de datos / arquitectura", "Diagrama de arquitectura / flujo de datos", "Diagramas de secuencia"
 SECTIONS = [
     ("Propósito", None, "1-2 frases: qué hace el proyecto y para quién."),
-    ("Flujo de datos / arquitectura", None, "3-8 líneas (o un mermaid pequeño): de dónde entran los datos, qué los transforma, dónde se guardan y quién los consume."),
+    (H_FLOW, None, "3-8 líneas de texto: de dónde entran los datos, qué los transforma, dónde se guardan y quién los consume (el dibujo va en la sección siguiente)."),
+    (H_ARCH, None, "OBLIGATORIO: un `flowchart` mermaid (máx ~25 nodos, nombres reales del código): clientes, app y módulos, APIs, servicios internos, BD, colas/cron, integraciones externas y auth. Ver skill `fill_context_map`."),
+    (H_SEQ, None, "OBLIGATORIO: 1-2 `sequenceDiagram` de flujos clave reales (login, petición principal, sync/job, pago, webhook; máx ~15 mensajes). Si de verdad no aplica: una línea `N/A: <razón>`."),
     ("Stack y señales", "stack", None),
     ("Topología de carpetas", "topology", None),
     ("Dominios (carpetas de primer nivel)", "domains", None),
@@ -42,12 +46,14 @@ SECTIONS = [
     ("Dónde cambiar X", None, "4-8 recetas concretas: `agregar un endpoint -> archivos a tocar`, `agregar una tabla -> migración + modelo + ...`."),
     ("Rutas / endpoints / páginas", "routes", None),
     ("Base de datos", "db", None),
+    ("Diagrama de base de datos", "er", None),
     ("Servicios externos", "services", None),
     ("Índice de archivos clave", "files", None),
     ("Comandos útiles", "commands", None),
     ("Pruebas y cómo correr en local", "run", None),
     ("Variables de entorno (solo nombres)", "env", None),
     ("Pipeline de despliegue", "deploy", None),
+    ("Diagrama de despliegue", "deploy-diagram", None),
     ("Despliegue", None, "Dónde y cómo se despliega (Vercel, Render, Supabase...), ramas, secretos (solo dónde viven)."),
     ("Puntos calientes y cambios recientes", "hot", None),
     ("Estadísticas rápidas", "stats", None),
@@ -56,7 +62,6 @@ SECTIONS = [
     ("Riesgos / no tocar", None, "Zonas delicadas (pagos, auth, migraciones, datos reales) y qué NO hacer sin pedido explícito."),
     ("Mapas relacionados", "related", "Enlaces a otros mapas de `$CONTEXT_MAPS_DIR` por nombre (p. ej. frontend <-> backend) y por qué se relacionan."),
     ("Bot dueño", None, "Bot responsable y cómo escalar."),
-    ("Diagrama", "diagram", None),
     ("Guía para agentes", "guide", None),
 ]
 # bloque -> (funcion, titulo en el anexo | None)
@@ -66,10 +71,11 @@ AUTO = {
     "services": (S.sec_services, "Servicios externos (evidencia)"), "files": (S.sec_files, "Índice de archivos clave (top 40)"),
     "commands": (S.sec_commands, None), "run": (S.sec_run, None), "env": (S.sec_env, "Variables de entorno (todas, solo nombres)"),
     "deploy": (S.sec_deploy, "Pipeline de despliegue (detalle)"), "hot": (S.sec_hot, "Puntos calientes (ampliado)"),
-    "stats": (S.sec_stats, "Estadísticas por lenguaje"), "related": (S.sec_related, None), "diagram": (S.sec_diagram, None),
+    "stats": (S.sec_stats, "Estadísticas por lenguaje"), "related": (S.sec_related, None),
+    "er": (S.sec_er, "Diagrama de base de datos (completo)"), "deploy-diagram": (S.sec_deploy_diagram, None),
 }
 GUIDE = [
-    "1. Lee este mapa primero; ubica la carpeta de tu tarea. Abre el anexo solo si necesitas rutas/tablas/índice completos.",
+    "1. Lee este mapa primero (mira antes el diagrama de arquitectura); ubica la carpeta de tu tarea. Abre el anexo solo si necesitas rutas/tablas/índice completos.",
     "2. Abre solo los archivos de ese dominio (README, configs, entrypoints). No leas enteros los archivos listados como más grandes.",
     "3. Al terminar el job, corre `--check-stale`, regenera lo auto y actualiza a mano solo lo afectado (skill `update_context_map`).",
 ]
@@ -105,7 +111,7 @@ def assemble(ctx, results, owner, notes):
                if ctx.annex else "> (Sin anexo: generado con --stdout.)")
     out += ["> Bloques `auto:` se regeneran con `scripts/generate_context_map.py`; el resto lo rellena un agente (marcas `TODO(agent)`).", ""]
     for head, blk, hint in SECTIONS:
-        if blk and blk != "guide" and results.get(blk) is None:
+        if blk and results.get(blk) is None and (blk != "guide" or "guide" in results):
             continue  # seccion omitida (p. ej. sin git)
         out.append(f"## {head}")
         if blk is None or hint:
@@ -128,7 +134,9 @@ def assemble_annex(ctx, results, main_name):
     shown = {b: r[1] for b, r in results.items() if r and r[1] and AUTO.get(b, (0, None))[1]}
     # guardia: el anexo nunca pasa de ANNEX_MAX lineas (recorta el bloque mas largo)
     while sum(len(v) + 5 for v in shown.values()) + len(lines) > ANNEX_MAX:
-        k = max(shown, key=lambda x: len(shown[x]))
+        k = max((x for x in shown if x != "er"), key=lambda x: len(shown[x]), default=None)  # el ER no se recorta: quedaria invalido
+        if k is None or len(shown[k]) <= 3:
+            break
         shown[k] = shown[k][:max(0, len(shown[k]) - 10)] + ["… (recortado por presupuesto)"]
     for blk, (_, title) in AUTO.items():
         if blk in shown:
@@ -137,7 +145,9 @@ def assemble_annex(ctx, results, main_name):
 
 
 # ---------------------------------------------------------------- fusion (regeneracion idempotente)
-AUTO_RE = re.compile(r"<!-- auto:start (\w+) -->.*?<!-- auto:end \1 -->", re.S)
+AUTO_RE = re.compile(r"<!-- auto:start ([\w-]+) -->.*?<!-- auto:end \1 -->", re.S)
+OBSOLETE = {"diagram"}  # bloques auto retirados: su seccion se elimina al migrar
+MM_RE = re.compile(r"```mermaid\n(.*?)```\n?", re.S)
 FM_RE = re.compile(r"\A---\n.*?\n---\n", re.S)
 
 
@@ -160,8 +170,14 @@ def merge_maps(new, old):
     if owner and re.search(r"^owner_bot: *$", fm_n, re.M):
         fm_n = re.sub(r"^owner_bot: *$", lambda _: f"owner_bot: {owner.group(1)}", fm_n, count=1, flags=re.M)
     new_blocks = {h: [m.group(1) for m in AUTO_RE.finditer(s)] for h, s in sec_n}
-    out = []
+    out, moved = [], {}
+    old_heads = {h for h, _ in sec_o}
     for h, s in sec_o:
+        kinds = [m.group(1) for m in AUTO_RE.finditer(s)]
+        if any(k in OBSOLETE for k in kinds) or (kinds and h in AUTO_ONLY and not any(k in fresh for k in kinds)):
+            continue  # v3.0 -> v3.1: adios al diagrama de carpetas; ER/despliegue sin datos ya no se dibujan
+        if h == H_FLOW and not ({H_ARCH, H_SEQ} & old_heads):
+            s = _move_mermaid(s, moved)
         s = AUTO_RE.sub(lambda m: fresh.get(m.group(1), m.group(0)), s)
         have = {m.group(1) for m in AUTO_RE.finditer(s)}
         missing = [fresh[b] for b in new_blocks.get(h, []) if b not in have]
@@ -171,11 +187,30 @@ def merge_maps(new, old):
     have_h, prev = {h for h, _ in out}, None
     for h, s in sec_n:
         if h not in have_h:
+            if h in moved:
+                s = re.sub(r"<!-- TODO\(agent\) -->[^\n]*", lambda _: moved[h].rstrip("\n"), s, count=1)
             idx = next((i + 1 for i, (hh, _) in enumerate(out) if hh == prev), 0)
             out.insert(idx, (h, s))
             have_h.add(h)
         prev = h
     return fm_n + pre_n + "".join(s.rstrip("\n") + "\n\n" for _, s in out).rstrip("\n") + "\n"
+
+
+AUTO_ONLY = {"Diagrama de base de datos", "Diagrama de despliegue"}
+
+
+def _move_mermaid(sec, moved):
+    """Si la seccion vieja de flujo tiene UN solo mermaid (flowchart/graph o sequenceDiagram) lo mueve a la seccion nueva."""
+    found = MM_RE.findall(sec)
+    m = MM_RE.search(sec)
+    if len(found) != 1 or "📦" in found[0]:
+        return sec  # varios o el viejo diagrama automatico: que lo reubique el agente
+    first = next((l.split()[0] for l in found[0].splitlines() if l.strip() and not l.strip().startswith("%%")), "")
+    dest = H_ARCH if first in ("flowchart", "graph") else H_SEQ if first == "sequenceDiagram" else None
+    if dest:
+        moved[dest] = m.group(0)
+        return sec.replace(m.group(0), "")
+    return sec
 
 
 def parse_fm(text):
@@ -221,8 +256,10 @@ def build_map(root, name=None, owner="", max_lines=300, notes="", existing=None,
     ctx = S.Ctx(root, name or root.name, max_lines, annex_name)
     remote = re.sub(r"://[^@/]+@", "://", run_git(root, "remote", "get-url", "origin") or "")
     ctx.related = related_for(ctx.name, root, owner, remote, siblings)
-    pending = existing is None or S_TODO_RE.search(existing) is not None
-    reserve = min(40, max_lines // 5) if pending else 0
+    # lineas que el agente aun va a escribir: textos TODO (~40) y los dos diagramas obligatorios (~60)
+    todo = existing is None or any(TODO in b for h, b in split_doc(existing)[2] if h not in (H_ARCH, H_SEQ))
+    diag = existing is None or bool(diagram_issues(existing))
+    reserve = (min(40, max_lines // 5) if todo else 0) + (min(60, max_lines // 5) if diag else 0)
     text = results = None
     for scale in (1.0, 0.7, 0.45, 0.3, 0.15):
         ctx.scale = scale
@@ -230,16 +267,18 @@ def build_map(root, name=None, owner="", max_lines=300, notes="", existing=None,
         ctx.topo_budget = 1
         if scale <= 0.45:  # presupuesto muy ajustado: omite secciones sin datos
             results = {b: (None if S.is_empty(r) else r) for b, r in results.items()}
-        if scale <= 0.3:  # ultimo recurso: tambien sin diagrama, vecinos ni estadisticas
-            results.update(diagram=None, related=None, stats=None)
+        if scale <= 0.3:  # ultimo recurso: tambien sin vecinos ni estadisticas
+            results.update({"related": None, "stats": None})
+        if scale <= 0.15:  # lo ultimo en caer: la guia (vive tambien en el README del framework)
+            results["guide"] = None
         results["topology"] = S.safe(S.sec_topology, ctx)
         fixed = len(_final(assemble(ctx, results, owner, notes), existing).splitlines()) - 1
         ctx.topo_budget = max(12, max_lines - fixed - reserve)
         results["topology"] = S.safe(S.sec_topology, ctx)
         text = _final(assemble(ctx, results, owner, notes), existing)
-        if len(text.splitlines()) <= max_lines:
+        if len(text.splitlines()) <= max_lines:  # la reserva solo la absorbe la topologia; tras rellenar, regenerar reequilibra
             break
-    else:
+    if len(text.splitlines()) > max_lines:
         print(f"⚠️  {ctx.name}: el mapa tiene {len(text.splitlines())} líneas (> {max_lines}); recorta secciones rellenadas a mano.", file=sys.stderr)
     return text, (assemble_annex(ctx, results, f"{Path(annex_name).name.replace('.anexo', '')}") if annex_name else None)
 
@@ -264,17 +303,47 @@ def generate(root, name, owner, max_lines, notes, dest, siblings=()):
 
 
 # ---------------------------------------------------------------- list-todo / check-stale
+def diagram_issues(text):
+    """[(seccion, motivo)] de los diagramas OBLIGATORIOS (arquitectura y secuencia) ausentes o vacios, aunque no haya TODO."""
+    secs, out = dict(split_doc(text)[2]), []
+    fences = lambda sec: [b.strip().splitlines() for b in MM_RE.findall(sec)]
+    body = lambda b: [l for l in b[1:] if l.strip() and not l.strip().startswith("%%")]
+    arch = secs.get(H_ARCH)
+    if arch is None:
+        out.append((H_ARCH, "sección ausente: regenera el mapa"))
+    elif not any(b and b[0].split()[:1] in (["flowchart"], ["graph"]) and len(body(b)) >= 2 for b in fences(arch)):
+        out.append((H_ARCH, "falta un flowchart con contenido"))
+    seq = secs.get(H_SEQ)
+    if seq is None:
+        out.append((H_SEQ, "sección ausente: regenera el mapa"))
+    elif not (re.search(r"(?m)^N/A:\s*\S", seq) or any(b and b[0].split()[:1] == ["sequenceDiagram"] and
+                                                         any(re.search(r"-[->)x]", l) and ":" in l for l in body(b)) for b in fences(seq))):
+        out.append((H_SEQ, "falta un sequenceDiagram con mensajes (o una línea `N/A: <razón>`)"))
+    return out
+
+
 def list_todo(map_path):
     try:
         text = Path(map_path).read_text(encoding="utf-8")
     except OSError as e:
         print(f"ERROR: no se puede leer el mapa: {e}", file=sys.stderr)
         return 2
-    pending = [h for h, s in split_doc(text)[2] if TODO in s]
-    for h in pending:
-        print(f"TODO: {h}")
+    pending = {h: "" for h, s in split_doc(text)[2] if TODO in s}
+    for h, why in diagram_issues(text):
+        pending[h] = pending.get(h) or f" ({why})"
+    for h, why in pending.items():
+        print(f"TODO: {h}{why}")
     print(f"{len(pending)} secciones pendientes" if pending else "Sin secciones TODO(agent) pendientes")
     return 1 if pending else 0
+
+
+def check_diagrams(map_path, light=False):
+    try:
+        import validate_mermaid as V
+    except ImportError as e:  # noqa: BLE001
+        print(f"ERROR: falta scripts/validate_mermaid.py: {e}", file=sys.stderr)
+        return 2
+    return V.main([str(map_path)] + (["--light"] if light else []))
 
 
 def check_stale(map_path, target=None):
@@ -348,7 +417,7 @@ def batch(list_file, out_dir, max_lines):
 
 # ---------------------------------------------------------------- main
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Genera/verifica mapas de contexto v3 (solo lectura sobre el repo).")
+    ap = argparse.ArgumentParser(description="Genera/verifica mapas de contexto v3.1 (solo lectura sobre el repo).")
     ap.add_argument("target", nargs="?", default=None, help="repo destino (default: cwd)")
     ap.add_argument("--output", help="archivo de salida (+ <stem>.anexo.md al lado); no se escribe nada en el repo destino")
     ap.add_argument("--stdout", action="store_true", help="imprime el mapa principal (sin anexo, si no hay --output)")
@@ -357,12 +426,16 @@ def main(argv=None):
     ap.add_argument("--max-lines", type=int, default=300, help="presupuesto del mapa principal")
     ap.add_argument("--check-stale", metavar="MAP", help="compara el commit del mapa con HEAD")
     ap.add_argument("--list-todo", metavar="MAP", help="lista secciones TODO(agent) pendientes (exit 1 si hay)")
+    ap.add_argument("--check-diagrams", metavar="MAP", help="valida los bloques mermaid del mapa y su anexo (exit 0 validos, 1 invalidos, 2 error)")
+    ap.add_argument("--light", action="store_true", help="con --check-diagrams: fuerza el validador ligero (sin mmdc/node)")
     ap.add_argument("--batch", metavar="LISTA.tsv", help="nombre<TAB>ruta<TAB>bot<TAB>notas")
     ap.add_argument("--out-dir", help="carpeta de salida para --batch")
     a = ap.parse_args(argv)
 
     if a.list_todo:
         return list_todo(a.list_todo)
+    if a.check_diagrams:
+        return check_diagrams(a.check_diagrams, a.light)
     if a.check_stale:
         return check_stale(a.check_stale, a.target)
     if a.batch:
