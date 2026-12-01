@@ -4,12 +4,12 @@ generate_context_map.py - Generador de "mapas de contexto" v3 para agentes (solo
 
 Modos:
   generar (default)      generate_context_map.py [target] [--output P] [--stdout] [--name N] [--owner B]
-  --check-stale MAP      compara el commit del mapa con HEAD (exit 0 al dia, 1 viejo, 2 error)
-  --list-todo MAP        imprime las secciones TODO(agent) pendientes y los diagramas obligatorios que faltan (exit 1 si hay, 0 si no, 2 error)
+  --check-stale MAP      compara el commit del mapa con HEAD y la deriva del arbol "Estructura del proyecto" (exit 0 al dia, 1 viejo, 2 error)
+  --list-todo MAP        imprime las secciones TODO(agent), las entradas del arbol sin proposito y los diagramas obligatorios que faltan (exit 1 si hay, 0 si no, 2 error)
   --check-diagrams MAP   valida todos los bloques mermaid del mapa y su anexo (scripts/validate_mermaid.py; exit 0/1/2)
   --batch LISTA --out-dir DIR   un mapa (+ anexo) por proyecto + DIR/README.md indice
 
-Salida: mapa principal (<= 300 lineas) + anexo opcional <stem>.anexo.md (<= 700 lineas) en el mismo directorio.
+Salida: mapa principal (<= 350 lineas) + anexo opcional <stem>.anexo.md (<= 700 lineas) en el mismo directorio.
 Solo LEE el repo destino. Solo escribe en --output / --out-dir (o target/context-map.md si no se da nada).
 Nunca incluye codigo fuente ni valores de variables de entorno (jamas abre .env). Secciones en context_sections.py.
 """
@@ -25,13 +25,14 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import context_sections as S  # noqa: E402
 
-VERSION, FORMAT = "3.1", 3
+VERSION, FORMAT = "3.2", 3
 ANNEX_MAX = 700  # el erDiagram completo (~300 lineas) vive en el anexo; el resto sigue siendo ~400
 TODO = "<!-- TODO(agent) -->"
 CONFIG_GLOBS = S.CONFIG_GLOBS
 run_git, read_text = S.run_git, S.read_text
 
 # (encabezado, bloque auto | None, pista TODO | None). Orden canonico del mapa principal.
+H_STRUCT = "Estructura del proyecto"
 H_FLOW, H_ARCH, H_SEQ = "Flujo de datos / arquitectura", "Diagrama de arquitectura / flujo de datos", "Diagramas de secuencia"
 SECTIONS = [
     ("Propósito", None, "1-2 frases: qué hace el proyecto y para quién."),
@@ -39,7 +40,8 @@ SECTIONS = [
     (H_ARCH, None, "OBLIGATORIO: un `flowchart` mermaid (máx ~25 nodos, nombres reales del código): clientes, app y módulos, APIs, servicios internos, BD, colas/cron, integraciones externas y auth. Ver skill `fill_context_map`."),
     (H_SEQ, None, "OBLIGATORIO: 1-2 `sequenceDiagram` de flujos clave reales (login, petición principal, sync/job, pago, webhook; máx ~15 mensajes). Si de verdad no aplica: una línea `N/A: <razón>`."),
     ("Stack y señales", "stack", None),
-    ("Topología de carpetas", "topology", None),
+    (H_STRUCT, "structure", None),
+    ("Diagrama de estructura", "structure-diagram", None),
     ("Dominios (carpetas de primer nivel)", "domains", None),
     ("Responsabilidad de cada dominio", None, "Por dominio: responsabilidad, entrypoints, reglas de aislamiento."),
     ("Glosario de dominio", None, "5-15 entradas `término: significado` con el vocabulario propio del negocio/código."),
@@ -66,7 +68,8 @@ SECTIONS = [
 ]
 # bloque -> (funcion, titulo en el anexo | None)
 AUTO = {
-    "stack": (S.sec_stack, None), "topology": (S.sec_topology, None), "domains": (S.sec_domains, None),
+    "stack": (S.sec_stack, None), "structure": (S.sec_structure, "Estructura del proyecto (árbol profundo)"),
+    "structure-diagram": (S.sec_structure_diagram, None), "domains": (S.sec_domains, None),
     "routes": (S.sec_routes, "Rutas completas"), "db": (S.sec_db, "Tablas completas (columnas y relaciones)"),
     "services": (S.sec_services, "Servicios externos (evidencia)"), "files": (S.sec_files, "Índice de archivos clave (top 40)"),
     "commands": (S.sec_commands, None), "run": (S.sec_run, None), "env": (S.sec_env, "Variables de entorno (todas, solo nombres)"),
@@ -106,7 +109,7 @@ def front_matter(ctx, owner, notes, annex_name):
 def assemble(ctx, results, owner, notes):
     """Mapa principal a partir de los resultados de cada seccion."""
     out = [front_matter(ctx, owner, notes, ctx.annex), f"# Mapa de contexto: {ctx.name}", "",
-           "> Consulta este mapa ANTES de leer o editar código. Solo metadatos, nunca código fuente. Máximo 300 líneas."]
+           f"> Consulta este mapa ANTES de leer o editar código. Solo metadatos, nunca código fuente. Máximo {ctx.max_lines} líneas."]
     out.append(f"> Detalle largo (índice de archivos, rutas y tablas completas): [{ctx.annex}]({ctx.annex}) — ábrelo solo si hace falta."
                if ctx.annex else "> (Sin anexo: generado con --stdout.)")
     out += ["> Bloques `auto:` se regeneran con `scripts/generate_context_map.py`; el resto lo rellena un agente (marcas `TODO(agent)`).", ""]
@@ -134,7 +137,7 @@ def assemble_annex(ctx, results, main_name):
     shown = {b: r[1] for b, r in results.items() if r and r[1] and AUTO.get(b, (0, None))[1]}
     # guardia: el anexo nunca pasa de ANNEX_MAX lineas (recorta el bloque mas largo)
     while sum(len(v) + 5 for v in shown.values()) + len(lines) > ANNEX_MAX:
-        k = max((x for x in shown if x != "er"), key=lambda x: len(shown[x]), default=None)  # el ER no se recorta: quedaria invalido
+        k = max((x for x in shown if x not in ("er", "structure")), key=lambda x: len(shown[x]), default=None)  # ER (quedaria invalido) y arbol (se presupuesta aparte) no se recortan
         if k is None or len(shown[k]) <= 3:
             break
         shown[k] = shown[k][:max(0, len(shown[k]) - 10)] + ["… (recortado por presupuesto)"]
@@ -146,7 +149,7 @@ def assemble_annex(ctx, results, main_name):
 
 # ---------------------------------------------------------------- fusion (regeneracion idempotente)
 AUTO_RE = re.compile(r"<!-- auto:start ([\w-]+) -->.*?<!-- auto:end \1 -->", re.S)
-OBSOLETE = {"diagram"}  # bloques auto retirados: su seccion se elimina al migrar
+OBSOLETE = {"diagram", "topology"}  # bloques auto retirados: su seccion se elimina al migrar
 MM_RE = re.compile(r"```mermaid\n(.*?)```\n?", re.S)
 FM_RE = re.compile(r"\A---\n.*?\n---\n", re.S)
 
@@ -175,7 +178,7 @@ def merge_maps(new, old):
     for h, s in sec_o:
         kinds = [m.group(1) for m in AUTO_RE.finditer(s)]
         if any(k in OBSOLETE for k in kinds) or (kinds and h in AUTO_ONLY and not any(k in fresh for k in kinds)):
-            continue  # v3.0 -> v3.1: adios al diagrama de carpetas; ER/despliegue sin datos ya no se dibujan
+            continue  # v3.0/3.1 -> 3.2: adios al diagrama/topologia de carpetas (vuelve como "Estructura del proyecto"); ER/despliegue sin datos ya no se dibujan
         if h == H_FLOW and not ({H_ARCH, H_SEQ} & old_heads):
             s = _move_mermaid(s, moved)
         s = AUTO_RE.sub(lambda m: fresh.get(m.group(1), m.group(0)), s)
@@ -196,7 +199,7 @@ def merge_maps(new, old):
     return fm_n + pre_n + "".join(s.rstrip("\n") + "\n\n" for _, s in out).rstrip("\n") + "\n"
 
 
-AUTO_ONLY = {"Diagrama de base de datos", "Diagrama de despliegue"}
+AUTO_ONLY = {"Diagrama de base de datos", "Diagrama de despliegue", "Diagrama de estructura"}
 
 
 def _move_mermaid(sec, moved):
@@ -250,10 +253,13 @@ def sibling_maps(map_dir, extra=()):
     return list(sibs.values())
 
 
-def build_map(root, name=None, owner="", max_lines=300, notes="", existing=None, annex_name=None, siblings=()):
+def build_map(root, name=None, owner="", max_lines=350, notes="", existing=None, annex_name=None, siblings=(), tree_lines=70, old_annex=None):
     """(texto_principal_ya_fusionado, texto_anexo | None). Nunca aborta por una seccion que falle."""
     root = Path(root).resolve()
     ctx = S.Ctx(root, name or root.name, max_lines, annex_name)
+    ctx.tree_lines = tree_lines
+    for old in (old_annex, existing):  # propositos ya rellenados: se conservan por ruta (el principal gana)
+        ctx.purposes.update({p: pu for p, (_, pu) in (S.parse_structure(old) or ({}, 0))[0].items() if pu})
     remote = re.sub(r"://[^@/]+@", "://", run_git(root, "remote", "get-url", "origin") or "")
     ctx.related = related_for(ctx.name, root, owner, remote, siblings)
     # lineas que el agente aun va a escribir: textos TODO (~40) y los dos diagramas obligatorios (~60)
@@ -263,20 +269,21 @@ def build_map(root, name=None, owner="", max_lines=300, notes="", existing=None,
     text = results = None
     for scale in (1.0, 0.7, 0.45, 0.3, 0.15):
         ctx.scale = scale
-        results = {b: S.safe(fn, ctx) for b, (fn, _) in AUTO.items() if b != "topology"}
+        results = {b: S.safe(fn, ctx) for b, (fn, _) in AUTO.items() if b != "structure"}
         ctx.topo_budget = 1
-        if scale <= 0.45:  # presupuesto muy ajustado: omite secciones sin datos
+        results["structure"] = S.safe(S.sec_structure, ctx)
+        if scale <= 0.45:  # presupuesto muy ajustado: omite el Mermaid de carpetas (el arbol de texto es el primario) y secciones sin datos
+            results["structure-diagram"] = None
             results = {b: (None if S.is_empty(r) else r) for b, r in results.items()}
         if scale <= 0.3:  # ultimo recurso: tambien sin vecinos ni estadisticas
             results.update({"related": None, "stats": None})
         if scale <= 0.15:  # lo ultimo en caer: la guia (vive tambien en el README del framework)
             results["guide"] = None
-        results["topology"] = S.safe(S.sec_topology, ctx)
         fixed = len(_final(assemble(ctx, results, owner, notes), existing).splitlines()) - 1
-        ctx.topo_budget = max(12, max_lines - fixed - reserve)
-        results["topology"] = S.safe(S.sec_topology, ctx)
+        ctx.topo_budget = min(tree_lines, max(tree_lines if max_lines >= 250 else 5, max_lines - fixed - reserve))  # el arbol tiene prioridad: piso = tree_lines (70); si no cabe, el bucle de `scale` recorta antes las listas
+        results["structure"] = S.safe(S.sec_structure, ctx)
         text = _final(assemble(ctx, results, owner, notes), existing)
-        if len(text.splitlines()) <= max_lines:  # la reserva solo la absorbe la topologia; tras rellenar, regenerar reequilibra
+        if len(text.splitlines()) <= max_lines:  # la reserva solo la absorbe el arbol; tras rellenar, regenerar reequilibra
             break
     if len(text.splitlines()) > max_lines:
         print(f"⚠️  {ctx.name}: el mapa tiene {len(text.splitlines())} líneas (> {max_lines}); recorta secciones rellenadas a mano.", file=sys.stderr)
@@ -290,11 +297,12 @@ def _final(new, existing):
     return merge_maps(new, existing) if existing else new
 
 
-def generate(root, name, owner, max_lines, notes, dest, siblings=()):
+def generate(root, name, owner, max_lines, notes, dest, siblings=(), tree_lines=70):
     """Construye y escribe mapa + anexo (si hay destino). Devuelve el texto del mapa principal."""
     existing = dest.read_text(encoding="utf-8") if dest and dest.exists() else None
     annex_name = f"{dest.stem}.anexo.md" if dest else None
-    text, annex = build_map(root, name, owner, max_lines, notes, existing, annex_name, siblings)
+    old_annex = (dest.parent / annex_name).read_text(encoding="utf-8") if dest and (dest.parent / annex_name).exists() else None
+    text, annex = build_map(root, name, owner, max_lines, notes, existing, annex_name, siblings, tree_lines, old_annex)
     if dest:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
@@ -333,8 +341,30 @@ def list_todo(map_path):
         pending[h] = pending.get(h) or f" ({why})"
     for h, why in pending.items():
         print(f"TODO: {h}{why}")
-    print(f"{len(pending)} secciones pendientes" if pending else "Sin secciones TODO(agent) pendientes")
-    return 1 if pending else 0
+    main_t = tree_todo(text)
+    annex_t = [p for p in tree_todo(_read_annex(map_path, text)) if p not in main_t]
+    for p in main_t:
+        print(f"TODO(árbol): {p}  # {S.TODO_T}")
+    for p in annex_t[:40]:
+        print(f"TODO(árbol, anexo): {p}  # {S.TODO_T}")
+    if len(annex_t) > 40:
+        print(f"  … (+{len(annex_t) - 40} entradas más del anexo)")
+    n = len(main_t) + len(annex_t)
+    print(f"{len(pending)} secciones pendientes · {len(main_t)} entradas del árbol sin propósito (+{len(annex_t)} solo en el anexo)" if pending or n
+          else "Sin secciones TODO(agent) ni entradas de árbol pendientes")
+    return 1 if pending or n else 0
+
+
+def tree_todo(text):
+    """Rutas del bloque auto:structure con `# TODO(agent)` (propósito sin rellenar)."""
+    return [p for p, (_, pu) in ((S.parse_structure(text) or ({}, 0))[0]).items() if pu is None]
+
+
+def _read_annex(map_path, text=None):
+    mp = Path(map_path)
+    name = parse_fm(text or "").get("annex", "none")
+    f = mp.with_name(name if name not in ("none", "") else mp.stem + ".anexo.md")
+    return read_text(f, 2_000_000) if f.is_file() else ""
 
 
 def check_diagrams(map_path, light=False):
@@ -360,7 +390,13 @@ def check_stale(map_path, target=None):
     if not head or run_git(repo, "cat-file", "-t", old) != "commit":
         print(f"ERROR: no se puede comparar {old} con HEAD en {repo}", file=sys.stderr)
         return 2
+    text = Path(map_path).read_text(encoding="utf-8")
+    drift = structure_drift(map_path, text, repo)
     if run_git(repo, "rev-parse", old) == run_git(repo, "rev-parse", "HEAD"):
+        if drift and (drift[0] or drift[1]):
+            print(f"VIEJO (estructura): mapa en {old} = HEAD, pero el árbol del repo cambió (cambios sin commit)")
+            print_drift(drift)
+            return 1
         print(f"AL DÍA: mapa en {old} = HEAD de {repo.name}")
         return 0
     log = run_git(repo, "log", "--oneline", f"{old}..HEAD") or ""
@@ -375,11 +411,37 @@ def check_stale(map_path, target=None):
     new_d, gone = dirs("HEAD") - dirs(old), dirs(old) - dirs("HEAD")
     print("Carpetas nuevas: " + (", ".join(sorted(new_d)) or "ninguna") + " | eliminadas: " + (", ".join(sorted(gone)) or "ninguna"))
     print("Archivos de config/rutas/modelos cambiados: " + (", ".join(cfg[:15]) or "ninguno"))
+    print_drift(drift)
     return 1
 
 
+def structure_drift(map_path, text, repo):
+    """(nuevas, desaparecidas) del arbol "Estructura del proyecto" vs el repo, o None si el mapa no tiene el bloque.
+    Compara carpetas de 1.º-2.º nivel + archivos clave; usa el anexo (arbol mas profundo) si existe. Ignora los propositos."""
+    annex = _read_annex(map_path, text)
+    parsed = S.parse_structure(annex) or S.parse_structure(text)
+    if not parsed:
+        return None
+    paths, covered = parsed
+    ctx = S.Ctx(repo, "x")
+    fresh = S.fresh_paths(ctx, S.ANNEX_K if S.parse_structure(annex) else S.MAIN_K)
+    exists = set(ctx.fileset) | {"/".join(f.split("/")[:i]) for f in ctx.files for i in range(1, f.count("/") + 1)}
+    hidden = lambda p: any(c == "" or p.startswith(c + "/") for c in covered)  # bajo una carpeta colapsada / con "(+N mas)"
+    return sorted(p for p in fresh if p not in paths and not hidden(p)), sorted(p for p in paths if p not in exists)
+
+
+def print_drift(drift):
+    if drift is None:
+        print("Estructura: el mapa no tiene bloque `structure` (regenera para añadir \"Estructura del proyecto\")")
+    elif not (drift[0] or drift[1]):
+        print("Estructura: sin deriva (carpetas y archivos clave coinciden con el mapa)")
+    else:
+        print(f"Estructura: DERIVA ({len(drift[0])} nuevas, {len(drift[1])} desaparecidas; un movimiento sale como desaparecida + nueva)")
+        print("".join(f"  + {p}\n" for p in drift[0][:30]) + "".join(f"  - {p}\n" for p in drift[1][:30]), end="")
+
+
 # ---------------------------------------------------------------- batch
-def batch(list_file, out_dir, max_lines):
+def batch(list_file, out_dir, max_lines, tree_lines=70):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     entries = []
@@ -400,7 +462,7 @@ def batch(list_file, out_dir, max_lines):
             errors += 1
             continue
         try:
-            text = generate(repo, name, owner, max_lines, notes, out_dir / f"{name}.md", sibs)
+            text = generate(repo, name, owner, max_lines, notes, out_dir / f"{name}.md", sibs, tree_lines)
         except Exception as e:  # noqa: BLE001 - un proyecto roto no frena al resto
             print(f"⚠️  {name}: {type(e).__name__}: {e}", file=sys.stderr)
             rows.append((name, str(repo), "", owner, "ERROR", ""))
@@ -423,9 +485,10 @@ def main(argv=None):
     ap.add_argument("--stdout", action="store_true", help="imprime el mapa principal (sin anexo, si no hay --output)")
     ap.add_argument("--name", help="nombre del proyecto (default: nombre de carpeta)")
     ap.add_argument("--owner", default="", help="bot dueño del proyecto")
-    ap.add_argument("--max-lines", type=int, default=300, help="presupuesto del mapa principal")
-    ap.add_argument("--check-stale", metavar="MAP", help="compara el commit del mapa con HEAD")
-    ap.add_argument("--list-todo", metavar="MAP", help="lista secciones TODO(agent) pendientes (exit 1 si hay)")
+    ap.add_argument("--max-lines", type=int, default=350, help="presupuesto del mapa principal (default 350; el anexo tiene su tope de 700)")
+    ap.add_argument("--tree-lines", type=int, default=70, help="tope de líneas del árbol \"Estructura del proyecto\" en el principal (default 70; el piso es 50 si hay material)")
+    ap.add_argument("--check-stale", metavar="MAP", help="compara el commit del mapa con HEAD y detecta deriva del árbol de estructura")
+    ap.add_argument("--list-todo", metavar="MAP", help="lista secciones y entradas del árbol con TODO(agent) pendientes (exit 1 si hay)")
     ap.add_argument("--check-diagrams", metavar="MAP", help="valida los bloques mermaid del mapa y su anexo (exit 0 validos, 1 invalidos, 2 error)")
     ap.add_argument("--light", action="store_true", help="con --check-diagrams: fuerza el validador ligero (sin mmdc/node)")
     ap.add_argument("--batch", metavar="LISTA.tsv", help="nombre<TAB>ruta<TAB>bot<TAB>notas")
@@ -441,7 +504,7 @@ def main(argv=None):
     if a.batch:
         if not a.out_dir:
             ap.error("--batch requiere --out-dir")
-        return batch(a.batch, a.out_dir, a.max_lines)
+        return batch(a.batch, a.out_dir, a.max_lines, a.tree_lines)
 
     root = Path(a.target or Path.cwd()).resolve()
     if not root.is_dir():
@@ -449,7 +512,7 @@ def main(argv=None):
         return 2
     dest = Path(a.output) if a.output else (None if a.stdout else root / "context-map.md")
     sibs = sibling_maps(dest.parent) if dest else []
-    text = generate(root, a.name or root.name, a.owner, a.max_lines, "", dest, sibs)
+    text = generate(root, a.name or root.name, a.owner, a.max_lines, "", dest, sibs, a.tree_lines)
     if dest:
         print(f"✅ Mapa generado en: {dest.resolve()} (+ {dest.stem}.anexo.md)", file=sys.stderr if a.stdout else sys.stdout)
     if a.stdout:

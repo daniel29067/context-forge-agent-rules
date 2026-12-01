@@ -1,4 +1,5 @@
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,7 +92,7 @@ class GeneratorTests(unittest.TestCase):
         text = gen(str(big), "--stdout", "--max-lines", "120").stdout
         self.assertLessEqual(len(text.splitlines()), 120)
         self.assertIn("archivos)", text)
-        self.assertLessEqual(len(gen(str(big), "--stdout").stdout.splitlines()), 300)
+        self.assertLessEqual(len(gen(str(big), "--stdout").stdout.splitlines()), 350)
 
     def test_check_stale(self):
         out = self.base / "m.md"
@@ -193,7 +194,7 @@ class V3Tests(unittest.TestCase):
         self.annex = (self.base / "maps" / "rich.anexo.md").read_text()
 
     def test_front_matter_v3(self):
-        for key in ("generator_version: 3.1", "map_format: 3", "last_commit_date:", "files_total:", "annex: rich.anexo.md"):
+        for key in ("generator_version: 3.2", "map_format: 3", "last_commit_date:", "files_total:", "annex: rich.anexo.md"):
             self.assertIn(key, self.text)
 
     def test_django_and_next_routes(self):
@@ -243,7 +244,7 @@ class V3Tests(unittest.TestCase):
         self.assertIn("annex: none", text)
 
     def test_budgets(self):
-        self.assertLessEqual(len(self.text.splitlines()), 300)
+        self.assertLessEqual(len(self.text.splitlines()), 350)
         self.assertLessEqual(len(self.annex.splitlines()), 700)
         big = self.base / "bigroutes"
         write(big, "manage.py")
@@ -251,7 +252,7 @@ class V3Tests(unittest.TestCase):
         sh(big, "git", "init", "-q")
         commit(big)
         gen(str(big), "--output", str(self.base / "m" / "big.md"))
-        self.assertLessEqual(len((self.base / "m" / "big.md").read_text().splitlines()), 300)
+        self.assertLessEqual(len((self.base / "m" / "big.md").read_text().splitlines()), 350)
         self.assertLessEqual(len((self.base / "m" / "big.anexo.md").read_text().splitlines()), 700)
 
     def test_target_untouched(self):
@@ -273,7 +274,13 @@ class V3Tests(unittest.TestCase):
         for h in re.findall(r"^## (.+)$", filled, re.M):
             body = {"Diagrama de arquitectura / flujo de datos": ARCH_OK, "Diagramas de secuencia": SEQ_OK}.get(h, "listo")
             filled = re.sub(rf"(## {re.escape(h)}\n)<!-- TODO\(agent\) -->[^\n]*", lambda m: m.group(1) + body, filled)
-        self.out.write_text(filled)
+        r = gen("--list-todo", str(self.out))
+        self.assertEqual(r.returncode, 1)  # aun quedan `# TODO(agent)` en el arbol
+        self.assertIn("TODO(árbol)", r.stdout)
+        self.out.write_text(filled.replace("# TODO(agent)", "# listo"))
+        anx = self.base / "maps" / "rich.anexo.md"
+        self.assertEqual(gen("--list-todo", str(self.out)).returncode, 1)  # el anexo tambien se reporta
+        anx.write_text(anx.read_text().replace("# TODO(agent)", "# listo"))
         self.assertEqual(gen("--list-todo", str(self.out)).returncode, 0)
 
     def test_migrate_v2_keeps_filled(self):
@@ -293,7 +300,7 @@ class V3Tests(unittest.TestCase):
             self.assertIn(f"## {section}", new)
         self.assertEqual(new.count("## Propósito"), 1)
         self.assertEqual(new.count("auto:start db"), 1)
-        self.assertLessEqual(len(new.splitlines()), 300)
+        self.assertLessEqual(len(new.splitlines()), 350)
         self.assertIn("Glosario de dominio", gen("--list-todo", str(old)).stdout)
 
     def test_batch_annex_and_related(self):
@@ -363,7 +370,7 @@ class DiagramTests(unittest.TestCase):
         self.assertTrue(0 < count(er_main) <= 18, count(er_main))
         self.assertTrue(18 < count(er_annex) <= 60, count(er_annex))
         self.assertLessEqual(max(len(re.findall(r"^        \w+ \w+", b, re.M)) for b in er_main.split("    }")), 6)
-        self.assertLessEqual(len(text.splitlines()), 300)
+        self.assertLessEqual(len(text.splitlines()), 350)
         self.assertLessEqual(len(annex.splitlines()), 700)
         self.assertEqual(light_errors(MM_BLOCK.search(er_annex).group(1)), [])  # el recorte no rompe el diagrama
 
@@ -396,7 +403,7 @@ class DiagramTests(unittest.TestCase):
         _, text2, _ = self.gen_map(nothing, "nothing")
         self.assertNotIn("Diagrama de despliegue", text2)
 
-    # ---- migracion v3.0 -> v3.1
+    # ---- migracion v3.0 -> v3.2
     def test_migration_removes_old_diagram_keeps_filled(self):
         repo = make_rich_repo(self.base)
         old = self.base / "old.md"
@@ -414,7 +421,7 @@ class DiagramTests(unittest.TestCase):
         self.assertNotIn("## Diagrama\n", new)
         for kept in ("Propósito rellenado.", "- Texto del flujo.", "No tocar X."):
             self.assertIn(kept, new)
-        self.assertIn("generator_version: 3.1", new)
+        self.assertIn("generator_version: 3.2", new)
         self.assertIn("map_format: 3", new)
         sec = dict((h, s) for h, s in re.findall(r"^## (.+)\n((?:(?!^## ).*\n?)*)", new, re.M))
         self.assertIn("A[Web] --> B[API]", sec["Diagrama de arquitectura / flujo de datos"])  # mermaid trivial movido
@@ -433,7 +440,7 @@ class DiagramTests(unittest.TestCase):
         todo = gen("--list-todo", str(out)).stdout
         self.assertIn("Diagrama de arquitectura / flujo de datos", todo)
         self.assertIn("Diagramas de secuencia", todo)
-        strip_todo = lambda t: re.sub(r"<!-- TODO\(agent\) -->[^\n]*", "listo", t)
+        strip_todo = lambda t: re.sub(r"<!-- TODO\(agent\) -->[^\n]*", "listo", t).replace("# TODO(agent)", "# listo")
         empty = strip_todo(text).replace("## Diagrama de arquitectura / flujo de datos\nlisto", "## Diagrama de arquitectura / flujo de datos\n" + mm("flowchart LR"))
         out.write_text(empty)
         todo = gen("--list-todo", str(out)).stdout
@@ -443,6 +450,8 @@ class DiagramTests(unittest.TestCase):
         ok = re.sub(r"(## Diagrama de arquitectura / flujo de datos\n)<!-- TODO\(agent\) -->[^\n]*", lambda m: m.group(1) + mm("flowchart LR\n    A[Web] --> B[API]\n    B --> C[DB]"), ok)
         ok = re.sub(r"(## Diagramas de secuencia\n)<!-- TODO\(agent\) -->[^\n]*", lambda m: m.group(1) + "N/A: sitio estático", ok)
         out.write_text(strip_todo(ok))
+        annex = out.parent / "rich.anexo.md"
+        annex.write_text(strip_todo(annex.read_text()))
         self.assertEqual(gen("--list-todo", str(out)).returncode, 0)
 
     # ---- validador ligero
@@ -499,6 +508,155 @@ class DiagramTests(unittest.TestCase):
         self.assertEqual([b["ok"] for b in r["blocks"]], [True, True, False, True])
         self.assertIn("Parse error", r["blocks"][2]["error"])
         self.assertEqual(gen("--check-diagrams", str(f)).returncode, 1)
+
+
+class StructureTests(unittest.TestCase):
+    """Seccion "Estructura del proyecto": arbol anotado, propositos conservados, --list-todo y deriva en --check-stale."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.repo = make_rich_repo(self.base)
+        write(self.repo, "shop/README.md", "# Tienda\n\nCatálogo y pedidos de la tienda.\n")
+        write(self.repo, "web/README.md", "# Web\n\nFrontend Next.js del sitio.\n")
+        write(self.repo, "tests/test_x.py", "x = 1\n")
+        commit(self.repo, "docs")
+        self.out = self.base / "maps" / "rich.md"
+        self.anx = self.out.parent / "rich.anexo.md"
+
+    def run_gen(self, *a):
+        r = gen(str(self.repo), "--output", str(self.out), "--name", "rich", *a)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return self.out.read_text()
+
+    def tree(self, text):
+        return re.search(r"<!-- auto:start structure -->\n```text\n(.*?)```", text, re.S).group(1)
+
+    def test_tree_has_todo_and_auto_purposes(self):
+        t = self.tree(self.run_gen())
+        self.assertIn("## Estructura del proyecto", self.out.read_text())
+        self.assertNotIn("Topología de carpetas", self.out.read_text())
+        self.assertRegex(t, r"shop/  # Catálogo y pedidos de la tienda\.")  # README de la carpeta
+        self.assertRegex(t, r"tests/  # pruebas")  # convencion conocida
+        self.assertRegex(t, r"core/  # TODO\(agent\)")  # sin evidencia: nunca inventa
+        self.assertIn("models.py  # TODO(agent)", t)
+        self.assertIn("manage.py", t)
+
+    def test_regenerate_keeps_purposes_adds_new_drops_removed(self):
+        text = self.run_gen()
+        text = text.replace("core/  # TODO(agent)", "core/  # ajustes y urls raíz de Django")
+        self.out.write_text(text)
+        # el anexo hereda: el proposito escrito solo en el anexo tambien se conserva
+        self.anx.write_text(self.anx.read_text().replace("prisma/  # TODO(agent)", "prisma/  # esquema Prisma del backend"))
+        shutil.rmtree(self.repo / "web" / "pages")
+        write(self.repo, "billing/models.py", "x = 1\n")
+        commit(self.repo, "billing")
+        t = self.tree(self.run_gen())
+        self.assertIn("core/  # ajustes y urls raíz de Django", t)
+        self.assertIn("prisma/  # esquema Prisma del backend", t)
+        self.assertIn("billing/  # TODO(agent)", t)
+        self.assertNotIn("pages", t)
+        self.assertIn("core/  # ajustes y urls raíz de Django", self.anx.read_text())  # el anexo hereda del principal
+        self.assertEqual(self.run_gen().count("auto:start structure -->"), 1)
+
+    def test_list_todo_flags_tree_and_clears(self):
+        text = self.run_gen()
+        r = gen("--list-todo", str(self.out))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("TODO(árbol): core  # TODO(agent)", r.stdout)
+        self.out.write_text(text.replace("# TODO(agent)", "# ok"))
+        self.anx.write_text(self.anx.read_text().replace("# TODO(agent)", "# ok"))
+        todo = gen("--list-todo", str(self.out)).stdout
+        self.assertNotIn("TODO(árbol", todo)
+        self.assertIn("Glosario de dominio", todo)  # las demas secciones siguen pendientes
+        only_annex = self.anx.read_text()  # anexo con pendientes: tambien se reporta
+        self.anx.write_text(only_annex.replace("core/  # ok", "core/  # TODO(agent)"))
+        self.assertIn("TODO(árbol, anexo)", gen("--list-todo", str(self.out)).stdout)
+
+    def test_check_stale_detects_new_and_removed_dirs(self):
+        self.run_gen()
+        self.assertNotIn("DERIVA", gen("--check-stale", str(self.out)).stdout)
+        self.assertEqual(gen("--check-stale", str(self.out)).returncode, 0)
+        write(self.repo, "billing/models.py", "x = 1\n")  # sin commit: igual es deriva
+        shutil.rmtree(self.repo / "prisma")
+        r = gen("--check-stale", str(self.out))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("DERIVA", r.stdout)
+        self.assertIn("+ billing", r.stdout)
+        self.assertIn("- prisma", r.stdout)
+        # rellenar propositos no cuenta como deriva: tras regenerar queda al dia
+        self.run_gen()
+        self.assertEqual(gen("--check-stale", str(self.out)).returncode, 0)
+
+    def test_tree_fits_cap_collapsing_noise(self):
+        repo = Path(self.base) / "noisy"
+        for i in range(40):
+            write(repo, f"migrations/{i:04d}_m.py", "")
+            for j in range(3):
+                write(repo, f"svc/app{i}/f{j}.py", "")
+        for i in range(60):
+            write(repo, f"node_modules/p{i}/index.js", "")
+        for i in range(25):
+            write(repo, f"pkg{i}/src/a.py", "")
+        write(repo, ".gitignore", "")
+        sh(repo, "git", "init", "-q")
+        commit(repo, "init")
+        out = self.base / "n" / "noisy.md"
+        self.assertEqual(gen(str(repo), "--output", str(out), "--name", "noisy").returncode, 0)
+        text = out.read_text()
+        t = self.tree(text)
+        self.assertLessEqual(len(t.splitlines()), 70)
+        self.assertNotIn("node_modules", text.split("## Estructura del proyecto")[1].split("## Dominios")[0])
+        self.assertLessEqual(len(text.splitlines()), 350)
+        deep = (out.parent / "noisy.anexo.md").read_text()
+        self.assertIn("migrations/ (40 archivos)  # migraciones de BD", deep)  # migraciones colapsadas, no 40 lineas
+        self.assertLessEqual(len(deep.splitlines()), 700)
+        capped = gen(str(repo), "--stdout", "--tree-lines", "30").stdout
+        self.assertLessEqual(len(self.tree(capped).splitlines()), 30)
+
+    def test_structure_diagram_passes_light_validator(self):
+        text = self.run_gen()
+        self.assertIn("auto:start structure-diagram", text)
+        sec = re.search(r"<!-- auto:start structure-diagram -->\n```mermaid\n(.*?)```", text, re.S).group(1)
+        self.assertTrue(sec.startswith("flowchart TB"))
+        self.assertIn("shop — Catálogo y pedidos de la tienda.", sec)
+        self.assertLessEqual(len(re.findall(r'\["', sec)), 20)
+        self.assertEqual(light_errors(sec), [])
+        self.assertEqual(gen("--check-diagrams", str(self.out), "--light").returncode, 0)
+
+    def test_structure_diagram_omitted_when_nothing_to_say(self):
+        repo = make_repo(self.base, "plain")
+        out = self.base / "p" / "plain.md"
+        gen(str(repo), "--output", str(out), "--name", "plain")
+        self.assertNotIn("structure-diagram", out.read_text())  # sin propositos conocidos: no aporta
+
+
+    def test_many_django_apps_show_key_files_not_bare_counts(self):
+        repo = Path(self.base) / "dj"
+        for i in range(15):
+            for f in ("models.py", "urls.py", "admin.py", "forms.py", "utils.py", "apps.py"):
+                write(repo, f"app{i}/{f}", "")
+            for j in range(12):
+                write(repo, f"app{i}/views/v{j}.py", "")
+                write(repo, f"app{i}/templates/t{j}.html", "")
+        for i in range(300):
+            write(repo, f"static/a{i}.png", "")
+        write(repo, "manage.py", "")
+        sh(repo, "git", "init", "-q")
+        commit(repo, "init")
+        out = self.base / "d" / "dj.md"
+        self.assertEqual(gen(str(repo), "--output", str(out), "--name", "dj").returncode, 0)
+        t = self.tree(out.read_text())
+        self.assertLessEqual(len(t.splitlines()), 70)
+        chunks = re.split(r"(?m)^(?=[├└]── )", t)  # un bloque por entrada de 1.er nivel (con sus hijos)
+        for i in range(15):  # cada app lista sus claves (expandida o inline), nunca solo `appN/ (N archivos)`
+            blk = next(c for c in chunks if c.startswith(("├── ", "└── ")) and f"app{i}/" in c.splitlines()[0])
+            self.assertIn("models.py", blk)
+        self.assertIn("urls.py", t)
+        self.assertIn("views/", t)
+        self.assertIn("static/ (300 archivos)  # archivos estáticos", t)  # ruidosa: solo conteo
+        self.assertEqual(gen("--check-stale", str(out)).returncode, 0)  # el formato con claves no rompe la deriva
 
 
 MM_BLOCK = re.compile(r"```mermaid\n(.*?)```", re.S)

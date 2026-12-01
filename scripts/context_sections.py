@@ -186,17 +186,18 @@ def split_top(text):
 
 # ---------------------------------------------------------------- contexto
 class Ctx:
-    def __init__(self, root, name, max_lines=300, annex=None, budget_s=45):
+    def __init__(self, root, name, max_lines=350, annex=None, budget_s=45):
         self.root, self.name, self.max_lines, self.annex = Path(root), name, max_lines, annex
         self.files = list_files(self.root)
         self.fileset = set(self.files)
         self.tree = build_tree(self.files)
         self.git = run_git(self.root, "rev-parse", "--is-inside-work-tree") == "true"
         self.scale, self.topo_budget, self.related = 1.0, 40, []
+        self.tree_lines, self.annex_tree, self.purposes = 70, 120, {}  # tope del arbol (principal / anexo); propositos conservados {ruta: texto}
         self._t0, self._budget, self._memo, self._size = time.time(), budget_s, {}, {}
 
     def lim(self, n):
-        return max(3, int(n * self.scale * self.max_lines / 300))
+        return max(3, int(n * self.scale * min(1, self.max_lines / 300)))  # las listas no crecen con 350: ese espacio es del arbol
 
     def more(self, n):
         return f"… (+{n}; completo en el anexo)" if self.annex else f"… (+{n} más)"
@@ -856,19 +857,23 @@ ENTRY_HINT = {"manage.py": "CLI de administración Django", "wsgi.py": "entrada 
               "index.js": "punto de entrada", "server.js": "servidor", "server.ts": "servidor", "App.tsx": "componente raíz de la SPA"}
 
 
+def _py_doc(head):
+    """Primera linea del docstring de modulo (o del primer comentario util) de un .py."""
+    m = re.match(r"\s*(?:#[^\n]*\n\s*)*[rRuUbB]{0,2}(\"\"\"|''')\s*(.*?)(?:\1|\Z)", head, re.S)
+    p = next((x for x in m.group(2).splitlines() if x.strip()), "") if m else ""
+    if not p:
+        for line in head.splitlines()[:12]:
+            if line.startswith("#") and not re.match(r"#(!|\s*(-\*-|noqa|type:|pylint|flake8|copyright|license|vim))", line, re.I):
+                return line
+    return p
+
+
 def purpose_of(ctx, rel):
     base = rel.rsplit("/", 1)[-1]
     ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
     head, p = (ctx.read(rel, 6000) if ext in ("py", "js", "ts", "tsx", "jsx", "mjs", "go", "rs", "md", "swift", "sh") else ""), ""
     if ext == "py":
-        m = re.match(r"\s*(?:#[^\n]*\n\s*)*[rRuUbB]{0,2}(\"\"\"|''')\s*(.*?)(?:\1|\Z)", head, re.S)
-        if m:
-            p = next((x for x in m.group(2).splitlines() if x.strip()), "")
-        if not p:
-            for line in head.splitlines()[:12]:
-                if line.startswith("#") and not re.match(r"#(!|\s*(-\*-|noqa|type:|pylint|flake8|copyright|license|vim))", line, re.I):
-                    p = line
-                    break
+        p = _py_doc(head)
     elif ext in ("js", "ts", "tsx", "jsx", "mjs"):
         m = re.match(r"\s*(?:['\"]use \w+['\"];?\s*)?(?:/\*\*?(.*?)\*/|((?://[^\n]*\n?)+))", head, re.S)
         if m:
@@ -1209,41 +1214,220 @@ def sec_stats(ctx):
     return main[:ctx.lim(11)], annex
 
 
-# ---------------------------------------------------------------- topologia / diagrama
-def sec_topology(ctx):
-    return ["```text", render_tree(ctx.tree, ctx.name, ctx.topo_budget), "```"], []
+# ---------------------------------------------------------------- estructura del proyecto (arbol anotado)
+TODO_T = "TODO(agent)"
+NOISE_DIRS = {"migrations", "vendor"}  # se colapsan siempre: `migrations/ (N archivos)`
+DIR_CONV = {"tests": "pruebas", "test": "pruebas", "__tests__": "pruebas", "spec": "pruebas", "migrations": "migraciones de BD",
+            "docs": "documentación", "static": "archivos estáticos", "public": "archivos públicos", "templates": "plantillas",
+            "fixtures": "datos de prueba", "locale": "traducciones", "locales": "traducciones", "assets": "recursos estáticos"}
+KEYNAMES = {"readme.md", "models.py", "urls.py", "views.py", "routes.py", "router.py", "routers.py", "schema.prisma", "route.ts", "route.js",
+            "settings.py", "serializers.py", "tasks.py", "admin.py"}
+TREE_LINE_RE = re.compile(r"^((?:│   |    )*)(├── |└── )(.*)$")
+# (profundidad, colapsar dirs >N archivos, max subcarpetas por carpeta, max carpetas de 1.er nivel; None = todas).
+# Se prefiere listar TODAS las carpetas de primer nivel antes que detallar pocas. Las llaves por carpeta (K) son FIJAS: --check-stale las reproduce.
+MAIN_K, ANNEX_K = 4, 8
+# 5.º campo: (max entradas, min archivos) o None. Una carpeta de 1.er nivel que se colapsaria con >= min archivos se expande SOLO con sus claves
+# (key_in + KEY_DIRS, hasta `max` entradas + `… (+N más)`); nunca `dominio/ (N archivos)` a secas salvo ruidosas (SHALLOW_DIRS) o triviales (< min).
+ALL = 10**9  # min archivos imposible: ninguna carpeta se expande, todas quedan en 1 linea con sus claves inline
+MAIN_TRIES = ((3, 120, 15, None, None), (3, 40, 12, None, None), (2, 25, 10, None, None), (2, 25, 5, None, None), (2, 25, 3, None, None),
+              (1, 25, 0, None, (8, 8)), (1, 25, 0, None, (6, 12)), (1, 25, 0, None, (5, 16)), (1, 25, 0, None, (4, 20)), (1, 25, 0, None, (3, 20)),
+              (1, 25, 0, None, (3, 25)), (1, 25, 0, None, (3, 30)), (1, 25, 0, None, (3, 40)), (1, 25, 0, None, (3, ALL)), (1, 25, 0, 40, (3, ALL)), (1, 25, 0, 25, (3, ALL)), (1, 25, 0, 12, (3, ALL)))
+SHALLOW_DIRS = {"logs", "static", "archive", "branding", "geoip", "media", "assets", "public", "docs", "fixtures", "locale", "locales", "images", "img"}  # ruidosas: solo conteo
+KEY_DIRS = ("views", "routes", "app", "src", "lib", "components", "pages", "prisma", "api", "services", "tasks", "templates", "handlers", "controllers", "models")  # por prioridad
+KEY_FIRST = ("models.py", "urls.py", "views.py", "routes.py", "router.py", "routers.py", "schema.prisma", "tasks.py", "route.ts", "route.js")  # primero en la vista de claves
+ANNEX_TRIES = ((4, 150, None, None, None), (4, 60, None, None, None), (3, 40, None, None, None), (3, 25, None, None, None), (2, 25, None, None, None), (2, 15, None, None, None),
+               (1, 15, None, None, (8, 8)), (1, 15, None, None, (6, 20)), (1, 15, None, None, (4, 40)), (1, 15, None, None, (3, ALL)), (1, 15, None, 60, (3, ALL)))
 
 
-def render_tree(tree, name, budget):
-    """Arbol ASCII que cabe en `budget` lineas: baja profundidad y colapsa carpetas grandes."""
-    def attempt(depth, collapse, per_dir):
-        lines = [f"{name}/"]
+def node_at(tree, rel):
+    for part in filter(None, rel.split("/")):
+        tree = tree.get(part) if isinstance(tree, dict) else None
+    return tree if isinstance(tree, dict) else {}
 
-        def rec(node, prefix, level):
-            items = sorted(node.items(), key=lambda kv: (kv[1] is None, kv[0].lower()))
-            extra = max(0, len(items) - per_dir)
-            items = items[:per_dir]
-            for i, (k, v) in enumerate(items):
-                last = i == len(items) - 1 and not extra
-                con, nxt = ("└── ", "    ") if last else ("├── ", "│   ")
-                if v is None:
-                    lines.append(f"{prefix}{con}{k}")
-                elif level >= depth or (level >= 2 and count(v) > collapse):
-                    lines.append(f"{prefix}{con}{k}/ ({count(v)} archivos)")
+
+def _is_key(rel):
+    b = rel.rsplit("/", 1)[-1].lower()
+    return 0 if (b in KEYNAMES or ENTRY_RE.search(rel)) else 1 if CFG_RE.match(b) else None
+
+
+def key_in(rel, node, k):
+    """Archivos clave (entrypoints, configs, routers, models, README) de una carpeta, los `k` primeros (la raiz admite 4 mas)."""
+    base = f"{rel}/" if rel else ""
+    prio = lambda n: KEY_FIRST.index(n.lower()) if n.lower() in KEY_FIRST else len(KEY_FIRST)
+    ranked = sorted((_is_key(base + n), prio(n), n) for n, v in node.items() if v is None and _is_key(base + n) is not None)
+    return [n for _, _, n in ranked][:k + (0 if rel else 4)]
+
+
+def _md_line(text):
+    """Primera linea de prosa del README (sin badges/HTML/tablas); si solo hay titulos, el primer titulo."""
+    heads = []
+    for l in text.splitlines()[:25]:
+        l = l.strip()
+        if not l or l.startswith(("![", "[![", "<", "---", "|", "```", "[!")):
+            continue
+        if not l.startswith("#"):
+            return l
+        heads.append(l.lstrip("# ").strip())
+    return heads[0] if heads else ""
+
+
+def auto_purpose(ctx, rel, is_dir):
+    """Proposito con EVIDENCIA (README, package.json, docstring, convencion conocida) o None. Nunca inventa."""
+    base = rel.rsplit("/", 1)[-1]
+    if not is_dir:
+        if base.lower().startswith("readme"):
+            return "documentación"
+        p = purpose_of(ctx, rel)
+        return None if p == "—" or p.startswith("(carpeta)") else p
+    if base.lower() in DIR_CONV:
+        return DIR_CONV[base.lower()]
+    node, cands = node_at(ctx.tree, rel), []
+    rd = next((n for n, v in node.items() if v is None and n.lower() == "readme.md"), None)
+    if rd:
+        cands.append(_md_line(ctx.read(f"{rel}/{rd}", 3000)))
+    if "package.json" in node:
+        try:
+            cands.append(str(json.loads(ctx.read(f"{rel}/package.json")).get("description") or ""))
+        except (ValueError, AttributeError):
+            pass
+    for f in ("__init__.py", "main.py", "app.py"):
+        if f in node:
+            cands.append(_py_doc(ctx.read(f"{rel}/{f}", 6000)))
+    for c in cands:
+        p = clean_purpose(c, 200)
+        if len(p) > 60:
+            p = p[:60].rsplit(" ", 1)[0].rstrip(",;:.") + "…"
+        if p and norm(p) != norm(base):
+            return p
+    return None
+
+
+def purpose_for(ctx, rel, is_dir):
+    return ctx.purposes.get(rel) or ctx.memo(("pur", rel), lambda c: auto_purpose(c, rel, is_dir))
+
+
+def structure_lines(ctx, depth, collapse, per_dir, k, top, keyexp=None):
+    lines = [f"{ctx.name}/"]
+    ann = lambda p, d: f"  # {purpose_for(ctx, p, d) or TODO_T}"
+
+    def inline(node, rel):  # carpeta colapsada pero con sus claves a la vista: `dom/ (N archivos) [models.py, urls.py, views/]`
+        keys = key_in(rel, node, k)
+        names = keys[:2] + [d + "/" for d in KEY_DIRS if isinstance(node.get(d), dict)] + keys[2:]
+        return f" [{', '.join(names[:3])}]" if names else ""
+
+    def rec(node, rel, prefix, level, keys_only=False):
+        dirs = sorted((n for n, v in node.items() if isinstance(v, dict)), key=str.lower)
+        keys = key_in(rel, node, k)
+        if keys_only:  # claves: subcarpetas KEY_DIRS (o las 2 primeras si no hay) + archivos clave, hasta keyexp[0]; el resto en una sola linea `(+N más)`
+            dirs = [d for d in KEY_DIRS if d in dirs] or dirs[:2]
+            shown = ([(f, False) for f in keys[:2]] + [(d, True) for d in dirs] + [(f, False) for f in keys[2:]])[:keyexp[0]]
+            more = sum(1 for _ in node) - len(shown)
+            items = shown + [(f"… (+{more} más)", None)] * (more > 0)
+        else:
+            cap = top if level == 1 else per_dir
+            over = max(0, len(dirs) - cap) if cap is not None else 0
+            rest = sum(1 for v in node.values() if v is None) - len(keys)
+            items = [(d, True) for d in dirs[:cap]] + [(f, False) for f in keys]
+            items += [(f"… (+{over} más)", None)] * bool(over) + [(f"… (+{rest} archivos)", None)] * (rest > 0)
+        for i, (n, isdir) in enumerate(items):
+            con, nxt = ("└── ", "    ") if i == len(items) - 1 else ("├── ", "│   ")
+            p = f"{rel}/{n}" if rel else n
+            if isdir is None:
+                lines.append(prefix + con + n)
+            elif not isdir:
+                lines.append(prefix + con + n + ann(p, False))
+            elif keys_only or n in NOISE_DIRS or (level == 1 and n in SHALLOW_DIRS and depth <= 2):
+                lines.append(f"{prefix}{con}{n}/ ({count(node[n])} archivos){ann(p, True)}")
+            elif level >= depth or (level >= 2 and count(node[n]) > collapse):
+                if keyexp and level == 1 and count(node[n]) >= keyexp[1]:
+                    lines.append(f"{prefix}{con}{n}/{ann(p, True)}")
+                    rec(node[n], p, prefix + nxt, level + 1, True)
                 else:
-                    lines.append(f"{prefix}{con}{k}/")
-                    rec(v, prefix + nxt, level + 1)
-            if extra:
-                lines.append(f"{prefix}└── … (+{extra} más)")
-        rec(tree, "", 1)
-        return lines
+                    lines.append(f"{prefix}{con}{n}/ ({count(node[n])} archivos){inline(node[n], p) if keyexp and level == 1 and count(node[n]) > 3 else ''}{ann(p, True)}")
+            else:
+                lines.append(f"{prefix}{con}{n}/{ann(p, True)}")
+                rec(node[n], p, prefix + nxt, level + 1)
+    rec(ctx.tree, "", "", 1)
+    return lines
 
-    for args in ((3, 30, 15), (3, 10, 8), (2, 10, 8), (1, 10, 8)):
-        lines = attempt(*args)
+
+def render_structure(ctx, budget, tries, k):
+    """Arbol anotado que cabe en `budget` lineas: baja profundidad y colapsa carpetas grandes (nunca recorta por la mitad si puede evitarlo)."""
+    for t in tries:
+        lines = structure_lines(ctx, t[0], t[1], t[2], k, t[3], t[4])
         if len(lines) <= budget:
-            return "\n".join(lines)
-    lines = attempt(1, 10, 8)
-    return "\n".join(lines[:budget - 1] + [f"… (+{len(lines) - budget + 1} líneas omitidas)"])
+            return lines
+    return lines[:max(1, budget - 1)] + [f"… (+{len(lines) - max(1, budget - 1)} líneas omitidas)"]
+
+
+def sec_structure(ctx):
+    wrap_ = lambda t: ["```text", *t, "```"]
+    return (wrap_(render_structure(ctx, max(3, ctx.topo_budget - 2), MAIN_TRIES, MAIN_K)),
+            wrap_(render_structure(ctx, ctx.annex_tree, ANNEX_TRIES, ANNEX_K)))
+
+
+def parse_structure(text):
+    """({ruta: (es_carpeta, proposito|None)}, rutas_cubiertas) del bloque auto:structure de un mapa/anexo (None si no hay)."""
+    m = re.search(r"<!-- auto:start structure -->(.*?)<!-- auto:end structure -->", text or "", re.S)
+    if not m:
+        return None
+    paths, covered, stack = {}, set(), []
+    for line in m.group(1).splitlines():
+        t = TREE_LINE_RE.match(line)
+        if not t:
+            continue
+        level, body = len(t.group(1)) // 4, t.group(3)
+        name, _, purpose = body.partition("  # ")
+        purpose = purpose.strip()
+        del stack[level:]
+        if name.startswith("…"):
+            if "más" in name:
+                covered.add("/".join(stack))  # carpeta con subcarpetas sin listar
+            continue
+        coll = re.search(r" \(\d+ archivos\)(?: \[[^\]]*\])?$", name)
+        name = name[:coll.start()] if coll else name
+        is_dir = name.endswith("/")
+        stack.append(name.rstrip("/"))
+        path = "/".join(stack)
+        paths[path] = (is_dir, None if not purpose or purpose == TODO_T else purpose)
+        if coll:
+            covered.add(path)
+    return paths, covered
+
+
+def fresh_paths(ctx, k):
+    """Rutas que el arbol debe conocer: carpetas hasta 2.º nivel + archivos clave hasta 3.er nivel (independiente del presupuesto)."""
+    out = set()
+
+    def rec(node, rel, level):
+        for n, v in node.items():
+            if isinstance(v, dict) and level < 2:
+                out.add(f"{rel}/{n}" if rel else n)
+                rec(v, f"{rel}/{n}" if rel else n, level + 1)
+        out.update(f"{rel}/{n}" if rel else n for n in key_in(rel, node, k))
+    rec(ctx.tree, "", 0)
+    return out
+
+
+def sec_structure_diagram(ctx):
+    """flowchart TB compacto: carpetas de 1.er/2.º nivel CON proposito (max ~20 nodos; una linea por nodo). None si no aporta."""
+    ids, lines = {"": "R"}, []
+    add = lambda path, label, parent: (ids.__setitem__(path, f"n{len(ids)}"), lines.append(f'    {ids[parent]} --> {ids[path]}["{mm_label(label, 70)}"]'))
+    l1 = [d for d in top_dirs(ctx.tree) if d not in NOISE_DIRS]
+    for d in l1:  # 1.er nivel con proposito
+        p = purpose_for(ctx, d, True)
+        if p and len(ids) < 20:
+            add(d, f"{d} — {p}", "")
+    for d in l1:  # 2.º nivel con proposito informativo (no la convencion generica "pruebas"/"plantillas"...)
+        for c in top_dirs(ctx.tree[d]):
+            p = purpose_for(ctx, f"{d}/{c}", True)
+            if c not in NOISE_DIRS and p and p not in DIR_CONV.values() and len(ids) < 19:
+                if d not in ids:
+                    add(d, f"{d}/", "")
+                add(f"{d}/{c}", f"{d}/{c} — {p}", d)
+    if len(ids) < 4:
+        return None
+    return ["```mermaid", "flowchart TB", f'    R["{mm_label(ctx.name + "/")}"]', *lines, "```"], []
 
 
 # ---------------------------------------------------------------- diagramas automaticos (Mermaid)
@@ -1366,8 +1550,8 @@ def sec_er(ctx):
     if not tables:
         return None
     rels, fk_types = er_relations(tables)
-    # el ER tiene prioridad sobre otras listas auto: su presupuesto no baja de ~48 lineas al apretar el mapa
-    main, n_main = er_diagram(tables, rels, fk_types, 18, 6, 2, 10, max(min(48, ctx.max_lines // 6), ctx.lim(70)))
+    # el ER tiene prioridad sobre las listas auto (no sobre el arbol anotado): su presupuesto no baja de ~40 lineas al apretar el mapa
+    main, n_main = er_diagram(tables, rels, fk_types, 18, 6, 2, 10, max(min(40, ctx.max_lines // 8), ctx.lim(70)))
     annex, _ = er_diagram(tables, rels, fk_types, 60, 6, 2, 40, ctx.max_lines)  # no depende de la escala del principal
     fence = lambda ls: ["```mermaid"] + ls + ["```"]
     note = f"_{n_main} de {len(tables)} entidades (las más conectadas); relaciones solo entre ellas." + (" Completo en el anexo._" if ctx.annex else "_")

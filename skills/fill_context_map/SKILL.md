@@ -1,6 +1,6 @@
 ---
 name: fill_context_map
-description: Genera el mapa de contexto v3.1 (principal + anexo) con el script, rellena las secciones TODO(agent) y dibuja los diagramas Mermaid obligatorios (arquitectura y secuencia) con nombres reales; termina validándolos con validate_mermaid.py. Solo lectura sobre el repo.
+description: Genera el mapa de contexto v3.2 (principal + anexo) con el script, rellena las secciones TODO(agent) y los propósitos del árbol "Estructura del proyecto", y dibuja los diagramas Mermaid obligatorios (arquitectura y secuencia) con nombres reales; termina validándolos con validate_mermaid.py. Solo lectura sobre el repo.
 ---
 
 # `fill_context_map`
@@ -17,6 +17,7 @@ description: Genera el mapa de contexto v3.1 (principal + anexo) con el script, 
    2. `README*`, configs (package.json, pyproject, vercel.json, render.yaml, docker-compose, supabase/config.toml...), entrypoints (main/app/manage.py, urls raíz, layout raíz).
    3. Nunca `.env`, `*.pem`, `*.key`, `service-account*`, `.secrets/`. No recorras todo el código ni abras los "10 archivos más grandes".
 4. Reemplaza cada `<!-- TODO(agent) -->` (déjalo fuera de los bloques `auto:`). Frases cortas, solo metadatos, nada de código fuente ni valores de secretos:
+   - **Estructura del proyecto** (árbol dentro del bloque `auto:structure`, ver paso 4b): rellena CADA `# TODO(agent)`.
    - **Propósito**: 1-2 frases (qué hace, para quién).
    - **Flujo de datos / arquitectura**: 3-8 líneas de TEXTO (entrada -> proceso -> almacenamiento -> consumidor). El dibujo va en las dos secciones de diagramas (paso 5).
    - **Responsabilidad de cada dominio**: una línea por carpeta importante (responsabilidad + entrypoint).
@@ -29,9 +30,17 @@ description: Genera el mapa de contexto v3.1 (principal + anexo) con el script, 
      Malo: `- Cambiar código -> editar el código.`
    - **Despliegue**, **Convenciones**, **Trampas conocidas**, **Riesgos / no tocar**, **Bot dueño**: lo no obvio, con rutas.
    - **Mapas relacionados**: enlaces `[nombre](nombre.md)` a otros mapas de `$CONTEXT_MAPS_DIR` (usa los "Sugeridos" del bloque auto como punto de partida; confirma o descarta).
+4b. **Rellena el árbol "Estructura del proyecto"** (recórrelo línea por línea, sin saltarte ninguna). Cada línea del bloque ```` ```text ```` termina en `  # <propósito>`; las pendientes dicen `  # TODO(agent)`. Cámbialo por un propósito de 3-8 palabras sacado de evidencia (README de la carpeta, `package.json`, configs, el entrypoint/`urls.py`/`models.py`), no de adivinar. Si de verdad no lo sabes tras mirar esas fuentes, déjalo en `TODO(agent)` y dilo en tu reporte.
+   Bueno: `agency/models.py  # modelos de campañas, pagos y creadores` · `src/app/api/v1/[...path]/route.ts  # proxy al backend FastAPI` · `supabase/migrations/ (84 archivos)  # esquema SQL versionado`.
+   Malo: `utils/  # utilidades` (obvio) · `src/  # código fuente` (no dice nada) · un propósito inventado sin haber abierto nada.
+   - Edita SOLO el texto tras `# ` de cada línea: no cambies rutas, ramas del árbol ni los marcadores `… (+N archivos)` (el generador los reconstruye y haría match por ruta).
+   - Con los propósitos del árbol principal basta: al regenerar (paso 7) **el árbol del anexo hereda los mismos propósitos por ruta**. Lo que sea solo del anexo (carpetas más profundas), rellénalo en el anexo con el mismo criterio.
+   - Verifica con `--list-todo <output>`: no debe quedar ninguna línea `TODO(árbol)` (principal ni anexo).
+   - El bloque `auto:structure-diagram` (Mermaid de carpetas con propósitos) se regenera solo con tus propósitos: no lo edites.
 5. **Dibuja los diagramas OBLIGATORIOS** (`--list-todo` los marca pendientes mientras falten o estén vacíos). Usa nombres reales: archivos, módulos, endpoints, tablas y servicios que ya aparecen en el mapa (rutas, BD, "Servicios externos") o que leíste en los entrypoints; no inventes nada.
    - **Diagrama de arquitectura / flujo de datos**: un `flowchart` (máx ~25 nodos) con: clientes (navegador, app móvil, cliente MCP...), la app y sus módulos principales, APIs, servicios internos, bases de datos, colas/cron/jobs, integraciones externas (las de "Servicios externos") y autenticación. Agrupa con `subgraph`. Usa `LR` si es ancho y poco profundo, `TB` si tiene muchas capas.
    - **Diagramas de secuencia**: 1-2 `sequenceDiagram` (máx ~15 mensajes cada uno) de flujos clave reales: login/auth, la petición principal, sync/job, pago, webhook. Mensajes con endpoints/funciones/tablas reales (`POST /api/v1/x`, `tasks.sync_orders()`). Si de verdad no aplica (sitio estático, sin lógica): una sola línea `N/A: <razón>`.
+   - No toques los diagramas de arquitectura/secuencia/ER salvo que se rompan al regenerar (valídalos al final).
    - Los bloques `auto:` de **ER** (`Diagrama de base de datos`) y **despliegue** los genera el script: no los edites.
    - Si ya hay un diagrama dentro de "Flujo de datos / arquitectura", muévelo a su sección.
 6. **Buenas prácticas de Mermaid** (los errores típicos que rompen el render):
@@ -68,7 +77,7 @@ description: Genera el mapa de contexto v3.1 (principal + anexo) con el script, 
        V->>DB: INSERT agency_submission
        V-->>U: 302 /creator/dashboard/
    ```
-7. Regenera para reequilibrar el presupuesto (`generate_context_map.py <repo> --output <output> ...`; conserva todo lo rellenado y recorta solo lo auto) y verifica: `--list-todo <output>` sin pendientes (exit 0) y `wc -l <output>` <= 300 (anexo <= 700). Si pasa de 300, acorta lo escrito a mano.
+7. Regenera para reequilibrar el presupuesto (`generate_context_map.py <repo> --output <output> ...`; conserva todo lo rellenado y recorta solo lo auto) y verifica: `--list-todo <output>` sin pendientes (exit 0; incluye las líneas `# TODO(agent)` del árbol) y `wc -l <output>` <= 350 (anexo <= 700). Si pasa de 350, acorta lo escrito a mano (el árbol conserva sus ~50 líneas mínimas).
 8. **Paso final OBLIGATORIO: valida los diagramas** y corrige hasta exit 0:
    `python3 $CONTEXT_FORGE_HOME/scripts/validate_mermaid.py <output>` (valida también el anexo; usa mmdc real si está instalado, si no el validador ligero y lo dice). Si falla, el mensaje da n.º de bloque, línea y error: arregla ese bloque y repite. Instalar el validador real una vez: `bash $CONTEXT_FORGE_HOME/scripts/setup_mermaid_validator.sh`.
 

@@ -8,25 +8,26 @@ commit: [sha corto]
 last_commit_date: [AAAA-MM-DD]
 files_total: [n]
 generated_at: [ISO con zona]
-generator_version: 3.1
+generator_version: 3.2
 map_format: 3
 annex: [<proyecto>.anexo.md | none]
 ---
 
 # Mapa de contexto: [nombre]
 
-> Consulta este mapa ANTES de leer o editar código. Solo metadatos, nunca código fuente. Máximo 300 líneas.
+> Consulta este mapa ANTES de leer o editar código. Solo metadatos, nunca código fuente. Máximo 350 líneas.
 > Detalle largo (índice de archivos, rutas y tablas completas): [<proyecto>.anexo.md] — ábrelo solo si hace falta (máx 700 líneas).
 > Bloques `auto:` los regenera `scripts/generate_context_map.py`; el resto lo rellena un agente (`TODO(agent)`).
 
-Formato v3 (generador 3.1). Secciones "auto" = bloque `auto:start X` / `auto:end X` (no editar a mano). Secciones "agente" = marca `TODO(agent)` hasta que se rellenen (skill `fill_context_map`).
+Formato v3 (generador 3.2). Secciones "auto" = bloque `auto:start X` / `auto:end X` (no editar a mano). Secciones "agente" = marca `TODO(agent)` hasta que se rellenen (skill `fill_context_map`).
 
 ## Propósito                                  <!-- agente: 1-2 frases -->
 ## Flujo de datos / arquitectura              <!-- agente: 3-8 líneas de texto -->
 ## Diagrama de arquitectura / flujo de datos  <!-- agente, OBLIGATORIO: flowchart (<= ~25 nodos, nombres reales, subgraph) -->
 ## Diagramas de secuencia                     <!-- agente, OBLIGATORIO: 1-2 sequenceDiagram (<= ~15 mensajes) o `N/A: <razón>` -->
 ## Stack y señales                            <!-- auto: stack -->
-## Topología de carpetas                      <!-- auto: topology (elástica: absorbe el presupuesto de líneas) -->
+## Estructura del proyecto                    <!-- auto: structure: árbol `text` ANOTADO (2-3 niveles + archivos clave), cada línea `ruta  # propósito` o `# TODO(agent)`; tope 70 líneas (piso 50); el árbol profundo (4 niveles) va al anexo; los propósitos se conservan por ruta al regenerar -->
+## Diagrama de estructura                     <!-- auto: structure-diagram (opcional: flowchart TB de carpetas con propósito, <= ~20 nodos; se omite si no aporta o no cabe) -->
 ## Dominios (carpetas de primer nivel)        <!-- auto: domains -->
 ## Responsabilidad de cada dominio            <!-- agente -->
 ## Glosario de dominio                        <!-- agente: 5-15 entradas `término: significado` -->
@@ -72,6 +73,16 @@ sequenceDiagram
 ## Dónde cambiar X
 - Agregar un endpoint -> `app/urls.py` (ruta) + `app/views.py` (vista) + `app/tests/test_views.py`.
 - Agregar una tabla -> migración en `supabase/migrations/` + modelo/tipo + RLS + este mapa (sección Base de datos se regenera sola).
+
+## Estructura del proyecto (ejemplo de árbol anotado, bloque auto:structure)
+```text
+portal/
+├── agency/  # campañas, pagos y creadores
+│   ├── models.py  # modelos de campañas, pagos y creadores
+│   └── migrations/ (92 archivos)  # migraciones de BD
+├── ai_gateway/  # TODO(agent)   <- rellenar con 3-8 palabras sacadas de README/configs/entrypoints
+└── manage.py  # CLI de administración Django
+```
 
 ## Glosario de dominio
 - Participant: creador inscrito en una campaña (`agency.Participant`).
